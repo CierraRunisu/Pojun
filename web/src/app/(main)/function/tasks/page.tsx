@@ -48,6 +48,7 @@ import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-ed
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
+import { WorkerModelPicker } from "@/components/worker-model-picker";
 import { TaskTemplateControls } from "@/components/task-template-controls";
 import {
   AlertDialog,
@@ -3284,6 +3285,11 @@ function CreateTaskSheet({
   const [sourceTaskIDs, setSourceTaskIDs] = React.useState<string[]>([]);
   const [companyIDs, setCompanyIDs] = React.useState<number[]>([]);
   const [llmProfileIDs, setLLMProfileIDs] = React.useState<string[]>([]);
+  const [workerCount, setWorkerCount] = React.useState("0");
+  const [workerProfileIDs, setWorkerProfileIDs] = React.useState<number[]>([]);
+  const [plannerProfileID, setPlannerProfileID] = React.useState(0);
+  const [globalWorkers, setGlobalWorkers] = React.useState(3);
+  React.useEffect(() => { void api.settings().then((settings) => setGlobalWorkers(settings.workers || 3)).catch(() => {}); }, []);
   const [creating, setCreating] = React.useState(false);
   const [timeoutMin, setTimeoutMin] = React.useState(""); // 任务级超时(分钟);空/0 = 不限时
   const [heartbeatMin, setHeartbeatMin] = React.useState("10"); // planner 心跳(分钟);默认10,下限10(与后端一致)
@@ -3354,6 +3360,9 @@ function CreateTaskSheet({
       toast.error(`最多关联 ${MAX_SOURCE_TASKS} 个来源任务`);
       return;
     }
+    if (!Number.isInteger(Number(workerCount)) || Number(workerCount) < 0 || Number(workerCount) > 50) {
+      toast.error("Worker 数量必须为 0–50 的整数"); return;
+    }
     setCreating(true);
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
@@ -3364,6 +3373,9 @@ function CreateTaskSheet({
         description: description.trim(),
         goal: goal.trim(),
         llmProfileIds: llmProfileIDs.map(Number),
+        workerCount: Number(workerCount),
+        workerLLMProfileIds: workerProfileIDs,
+        plannerLLMProfileId: plannerProfileID,
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         timeoutSeconds: timeoutSec,
@@ -3386,6 +3398,9 @@ function CreateTaskSheet({
       setSourceTaskIDs([]);
       setCompanyIDs([]);
       setLLMProfileIDs([]);
+      setWorkerCount("0");
+      setWorkerProfileIDs([]);
+      setPlannerProfileID(0);
       setTimeoutMin("");
       setHeartbeatMin("10");
       setSeedFirstIntent(false);
@@ -3629,6 +3644,22 @@ function CreateTaskSheet({
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>按列表顺序故障转移；第一项为当前配置，仅在明确额度不足时切换下一项。</FieldDescription>
+            </Field>
+
+            <Field>
+              <FieldLabel htmlFor="create-planner-model">Planner 模型（可选）</FieldLabel>
+              <NativeSelect id="create-planner-model" value={String(plannerProfileID)} onChange={(event) => setPlannerProfileID(Number(event.target.value))}>
+                <NativeSelectOption value="0">沿用原有 Planner 模型规则</NativeSelectOption>
+                {profiles.map((profile) => <NativeSelectOption key={profile.id} value={String(profile.id)}>{profile.name} · {profile.model}</NativeSelectOption>)}
+              </NativeSelect>
+              <FieldDescription>指定后首次规划即生效；未指定时沿用现有 Planner 路由。</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="create-worker-count">本任务 Worker 数量（0–50）</FieldLabel>
+              <Input id="create-worker-count" type="number" min={0} max={50} step={1} value={workerCount} onChange={(event) => setWorkerCount(event.target.value)} />
+              <FieldDescription>0 跟随全局（当前 {globalWorkers}）；1–50 为任务覆盖。缩容会保留后续序号的模型分配。</FieldDescription>
+              <WorkerModelPicker profiles={profiles} count={Number(workerCount) || globalWorkers} value={workerProfileIDs} onChange={setWorkerProfileIDs} idPrefix="create-worker-model" disabled={creating} />
+              <FieldDescription>每槽可选择不同 LLM。未编辑的空分配保留原 Worker 路由；设置为任务默认后，跟随任务配置链或全局。</FieldDescription>
             </Field>
 
             {/* 高级参数默认折叠:超时/心跳/首个意图,展开才占空间,常用路径保持清爽。 */}

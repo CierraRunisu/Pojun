@@ -20,6 +20,7 @@ import (
 )
 
 type taskAgentBundle struct {
+	pinnedWorkers  map[int64]*agent.Worker
 	runtime        *taskLLMRuntime // goal decomposition runtime
 	plannerRuntime *taskLLMRuntime
 	workerRuntime  *taskLLMRuntime
@@ -61,7 +62,9 @@ type taskLLMRuntime struct {
 	// pin > 0 时本 runtime 永远跑在该 profile 上（B10：压缩器等固定用途的场景），
 	// 覆盖 agent 绑定和任务链；profile 失效（被删/无 key）时落回原链继续跑。
 	// 不推进任务链的故障转移状态（绑定语义），也不参与链轮转。
-	pin int64
+	pin          int64
+	pinProfileID *int64
+	taskDefault  bool
 }
 
 type taskLLMError struct {
@@ -128,6 +131,14 @@ type taskLLMStreamHooks struct {
 // 返回的 profile id 只有走任务链时才非零 —— streamTaskLLM 以此判断额度错误是否
 // 应该推进任务的故障转移状态（绑定/全局路径不改任务链状态，沿用既有语义）。
 func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
+	if r.pinProfileID != nil {
+		prov, cfg, ok := r.s.providerForProfile(*r.pinProfileID)
+		if !ok {
+			return taskLLMSelection{}, fmt.Errorf("LLM profile #%d is missing or invalid", *r.pinProfileID)
+		}
+		return taskLLMSelection{provider: prov, retry: cfg.Retry}, nil
+	}
+
 	// pin 方（B10 压缩器等固定用途）：指定 profile 有效就直接返回，省掉任务状态
 	// 的 DB 读。profile 失效（被删/无 key）→ 落回下面的原链继续跑，不硬失败。
 	if r.pin > 0 {
@@ -149,7 +160,16 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
-	if prov, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
+
+	if r.agentKey == "planner" && pt.PlannerLLMProfileID != 0 {
+		prov, cfg, ok := r.s.providerForProfile(pt.PlannerLLMProfileID)
+		if !ok {
+			return sel, fmt.Errorf("Planner LLM profile #%d is missing or invalid", pt.PlannerLLMProfileID)
+		}
+		sel.provider, sel.retry = prov, cfg.Retry
+		return sel, nil
+	}
+	if prov, cfg, ok := r.bindingProvider(); ok {
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
 	}
@@ -182,6 +202,10 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 // the caller. If failover switches profiles, the change takes effect on the next
 // agent run (a fresh Session is built per run in captureRun).
 func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
+	if r.pinProfileID != nil {
+		_, cfg, ok := r.s.providerForProfile(*r.pinProfileID)
+		return cfg, ok
+	}
 	// pin 方（B10）：与 current() 的 pin 分支一致，优先取钉住的配置。
 	if r.pin > 0 {
 		if _, cfg, ok := r.s.providerForProfile(r.pin); ok {
@@ -196,7 +220,11 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if err != nil || pt == nil {
 		return agent.Config{}, false
 	}
-	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if r.agentKey == "planner" && pt.PlannerLLMProfileID != 0 {
+		_, cfg, ok := r.s.providerForProfile(pt.PlannerLLMProfileID)
+		return cfg, ok
+	}
+	if _, cfg, ok := r.bindingProvider(); ok {
 		return cfg, true
 	}
 	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
@@ -297,7 +325,7 @@ func (r *taskLLMRuntime) withoutThinking() (llm.Provider, error) {
 	}
 	// current() 已经把配置解析好了，但只把 provider 交出来；这里需要 cfg 本身
 	// 才能重建。故按同样的优先级再解析一次配置。
-	cfg, ok := r.s.configForSelection(r.agentKey, sel)
+	cfg, ok := r.activeCfg()
 	if !ok {
 		return nil, fmt.Errorf("无法解析 LLM 配置以降级重试（profile %d）", sel.profileID)
 	}
@@ -614,36 +642,8 @@ func isRetryableStreamError(err error) bool {
 // CompactionWindow mirrors current()'s precedence so the context window always
 // matches the provider the role will actually stream on.
 func (r *taskLLMRuntime) CompactionWindow() int {
-	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
-		return cfg.CompactionWindow()
-	}
-	taskNum, err := parseTaskID(r.taskID)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
-	}
-	chain, err := r.s.m.pg.TaskLLMProfiles(taskNum)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
-	}
-	if len(chain) == 0 {
-		if _, cfg, ok := r.s.globalProvider(); ok {
-			return cfg.CompactionWindow()
-		}
-		return (agent.Config{}).CompactionWindow()
-	}
-	minimum := 0
-	for _, entry := range chain {
-		if cfg, ok := r.s.loadProfileConfig(entry.ProfileID); ok {
-			window := cfg.CompactionWindow()
-			if minimum == 0 || window < minimum {
-				minimum = window
-			}
-		}
-	}
-	if minimum == 0 {
-		return (agent.Config{}).CompactionWindow()
-	}
-	return minimum
+	cfg, _ := r.activeCfg()
+	return cfg.CompactionWindow()
 }
 
 // agentBindingProvider resolves the profile a role is explicitly bound to
@@ -700,15 +700,15 @@ func (s *Server) globalProviderForAgent(agentKey string) (llm.Provider, agent.Co
 	return s.poolForAgent(agentKey, act.ID, prov, cfg), cfg, true
 }
 
-// taskRuntimeAvailable reports whether every listed role can resolve a provider
-// under the runtime precedence in current(): the role's own binding first, then
-// the task chain, then global. An exhausted chain is a hard stop for unbound
-// roles rather than a silent fall through to global — same as current().
+// taskRuntimeAvailable mirrors explicit planner and worker slot routing without
+// invoking providers. One usable worker slot is sufficient; unavailable explicit
+// slots remain parked by workerLoop instead of blocking healthy peers.
 func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 	if t == nil || len(agentKeys) == 0 {
 		return false
 	}
 	state := t.llmStateSnapshot()
+	lifecycle := t.lifecycleSnapshot()
 	unboundReady := false
 	if len(state.ProfileIDs) > 0 {
 		if state.ActiveID != nil {
@@ -717,11 +717,52 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 	} else {
 		_, _, unboundReady = s.globalProvider()
 	}
-	for _, key := range agentKeys {
+	legacyReady := func(key string) bool {
 		if _, _, ok := s.agentBindingProvider(key); ok {
+			return true
+		}
+		return unboundReady
+	}
+	for _, key := range agentKeys {
+		if key == "planner" && lifecycle.PlannerLLMProfileID != 0 {
+			if _, _, ok := s.providerForProfile(lifecycle.PlannerLLMProfileID); !ok {
+				return false
+			}
 			continue
 		}
-		if !unboundReady {
+		if key == "worker" {
+			var pools []WorkerPool
+			count := defaultWorkers
+			if s.m != nil && s.m.pg != nil {
+				pools, count = s.m.WorkerPools(), s.m.Workers()
+			}
+			slots, err := workerSlotsForTask(t, pools, count)
+			if err != nil {
+				return false
+			}
+			available := false
+			for _, slot := range slots {
+				if slot.ProfileID > 0 {
+					if _, _, ok := s.providerForProfile(slot.ProfileID); ok {
+						available = true
+						break
+					}
+				} else if slot.TaskDefault {
+					if unboundReady {
+						available = true
+						break
+					}
+				} else if legacyReady(key) {
+					available = true
+					break
+				}
+			}
+			if !available {
+				return false
+			}
+			continue
+		}
+		if !legacyReady(key) {
 			return false
 		}
 	}
@@ -978,4 +1019,97 @@ func (s *Server) emitManualTaskLLMSwitch(t *Task, previousID, nextID *int64) db.
 		Mode: "manual", Reason: "用户手动切换任务 LLM", Previous: previous, Next: next,
 	}})
 	return s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "llm_switch", Summary: summary, Detail: summary, Metadata: metadata})
+}
+
+func (r *taskLLMRuntime) bindingProvider() (llm.Provider, agent.Config, bool) {
+	if r.taskDefault {
+		return nil, agent.Config{}, false
+	}
+	return r.s.agentBindingProvider(r.agentKey)
+}
+func (s *Server) workerForTaskSlot(t *Task, slot WorkerSlot) (*agent.Worker, error) {
+	if slot.ProfileID <= 0 && !slot.TaskDefault {
+		return nil, errors.New("worker slot has no model assignment")
+	}
+	if slot.ProfileID > 0 {
+		if _, _, ok := s.providerForProfile(slot.ProfileID); !ok {
+			return nil, fmt.Errorf("LLM profile #%d is missing or invalid", slot.ProfileID)
+		}
+	}
+	s.agentsForTask(t)
+	s.taskAgentMu.Lock()
+	defer s.taskAgentMu.Unlock()
+	bundle := s.taskAgents[t.ID]
+	if bundle == nil {
+		return nil, errors.New("task agents invalidated")
+	}
+	if bundle.pinnedWorkers == nil {
+		bundle.pinnedWorkers = map[int64]*agent.Worker{}
+	}
+	if wk := bundle.pinnedWorkers[slot.ProfileID]; wk != nil {
+		return wk, nil
+	}
+	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker", taskDefault: slot.TaskDefault}
+	if slot.ProfileID > 0 {
+		id := slot.ProfileID
+		workerRuntime.pinProfileID = &id
+	}
+	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	window := workerRuntime.CompactionWindow()
+	scopeGuard, scopeInherit, notifyDedup := true, false, true
+	if s.m.PG() != nil {
+		scopeGuard = s.m.PG().GetBool("scope_write_guard", true)
+		scopeInherit = s.m.PG().GetBool("scope_inherit_writes", false)
+		notifyDedup = s.m.PG().GetBool("notify_cross_task_dedup", true)
+	}
+	// SRC/众测 program profile（v0.4.112）：nil=未配置，提示/限速/身份头全部
+	// 保持基线。读取失败只日志，不影响 Agent 装配。
+	var programProfile *db.ProgramProfile
+	if s.m.pg != nil {
+		if p, found, err := s.m.pg.GetTaskProgramProfile(t.ID); err != nil {
+			log.Printf("[program] task %s 读取 profile 失败: %v", t.ID, err)
+		} else if found {
+			programProfile = p
+		}
+	}
+	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
+	wk.SetProfilePromptResolver(func() agent.ProfilePrompt { return s.profilePromptForTaskRole(t, "worker") })
+	wk.SetScopeFlags(scopeGuard, scopeInherit, notifyDedup)
+	wk.SetProgramProfile(programProfile)
+	wk.SetFindingRecorder(s.evidenceStore())
+	wk.SetArtifactRecorder(s) // v0.5.0 证据附件：save_evidence 落盘登记
+	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
+	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
+	wk.SetMaxTokens(workerRuntime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
+	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
+	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
+	// 出口回执（#39）：保存本次实际注入值，调用次数/顺序与历史完全一致。
+	wkProxy, wkCA := s.m.ProxyAddr(), s.m.ProxyCACert()
+	wk.SetProxy(wkProxy, wkCA)
+	wk.SetWebSearch(s.webSearchFor("worker"))
+	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
+	// 任务级登录凭据（v0.4.8 / #24）：装配时读一次，下一轮重新装配。
+	// 多角色池存在时只注入 ID/角色/健康状态摘要（秘密不进 prompt）；
+	// 旧单账号配置仍按原 PromptBlock 注入，保持兼容。
+	authBlock := ""
+	if s.m.PG() != nil {
+		if id64, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+			creds, cerr := s.m.PG().ListTaskCredentials(context.Background(), id64)
+			if cerr != nil {
+				log.Printf("[credentials] task %s 读取多角色凭据失败: %v", t.ID, cerr)
+			} else if len(creds) > 0 {
+				authBlock = taskCredentialsPromptBlock(creds)
+			}
+			if authBlock == "" {
+				if pgTask, err2 := s.m.PG().GetTask(id64); err2 == nil && pgTask != nil && pgTask.AuthConfig != nil && pgTask.AuthConfig.Enabled {
+					authBlock = pgTask.AuthConfig.PromptBlock()
+				}
+			}
+		}
+	}
+	wk.SetTaskAuthBlock(authBlock)
+	wk.SetTaskCredentialResolver(s)
+
+	bundle.pinnedWorkers[slot.ProfileID] = wk
+	return wk, nil
 }

@@ -11,6 +11,10 @@ import (
 
 // Task is a row in the task registry (1:1 with an exploration).
 type Task struct {
+	WorkerCount         int     `json:"worker_count"`
+	WorkerLLMProfileIDs []int64 `json:"worker_llm_profile_ids"`
+	PlannerLLMProfileID int64   `json:"planner_llm_profile_id"`
+
 	ID            int64      `json:"id"`
 	Name          string     `json:"name"` // 可选任务名称;空=未命名
 	CategoryID    *int64     `json:"category_id,omitempty"`
@@ -151,6 +155,9 @@ func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSe
 // TaskCreateOptions contains the task data that must be committed atomically
 // with the task/exploration row.
 type TaskCreateOptions struct {
+	WorkerCount          int
+	WorkerLLMProfileIDs  []int64
+	PlannerLLMProfileID  int64
 	Name                 string // 可选任务名称;空=未命名
 	CategoryID           *int64
 	SourceTaskIDs        []int64
@@ -170,6 +177,20 @@ type TaskCreateOptions struct {
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
 // and the ordered task LLM chain in one transaction.
 func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOptions) (*Task, error) {
+	if opts.WorkerCount < 0 || opts.WorkerCount > MaxTaskWorkerCount {
+		return nil, fmt.Errorf("Worker 数量必须在 0 到 %d 之间", MaxTaskWorkerCount)
+	}
+	if err := d.ValidateWorkerLLMProfileIDs(opts.WorkerLLMProfileIDs); err != nil {
+		return nil, err
+	}
+	if err := d.ValidatePlannerLLMProfileID(opts.PlannerLLMProfileID); err != nil {
+		return nil, err
+	}
+	workerProfiles, err := json.Marshal(append([]int64{}, opts.WorkerLLMProfileIDs...))
+	if err != nil {
+		return nil, err
+	}
+
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
 		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
 	}
@@ -232,7 +253,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		SourceTaskIDs:  append([]int64(nil), opts.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), opts.CompanyIDs...),
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
-		CoverageEnabled: coverageEnabled,
+		CoverageEnabled: coverageEnabled, WorkerCount: opts.WorkerCount, WorkerLLMProfileIDs: append([]int64{}, opts.WorkerLLMProfileIDs...), PlannerLLMProfileID: opts.PlannerLLMProfileID,
 	}
 	var authJSON any
 	if opts.AuthConfig != nil {
@@ -241,9 +262,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		}
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, auth_config)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, authJSON).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, auth_config, worker_count, worker_llm_profile_ids, planner_llm_profile_id)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, authJSON, opts.WorkerCount, string(workerProfiles), opts.PlannerLLMProfileID).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
@@ -359,13 +380,20 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(auth_config::text,'null'), COALESCE(autopilot,false), COALESCE(autopilot_extensions,0)`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(auth_config::text,'null'), COALESCE(autopilot,false), COALESCE(autopilot_extensions,0), worker_count, worker_llm_profile_ids, planner_llm_profile_id`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var authRaw string
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &authRaw, &t.Autopilot, &t.AutopilotExtensions); err != nil {
+	var workerProfiles []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &authRaw, &t.Autopilot, &t.AutopilotExtensions, &t.WorkerCount, &workerProfiles, &t.PlannerLLMProfileID); err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal(workerProfiles, &t.WorkerLLMProfileIDs); err != nil {
+		return nil, err
+	}
+	if t.WorkerLLMProfileIDs == nil {
+		t.WorkerLLMProfileIDs = []int64{}
 	}
 	t.AuthConfig = ParseTaskAuth([]byte(authRaw))
 	t.Pinned = t.PinnedAt != nil
@@ -407,22 +435,49 @@ ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, id DESC`)
 
 // TaskPatch updates task list metadata without changing execution state.
 type TaskPatch struct {
-	Name   *string
-	Pinned *bool
+	WorkerCount         *int
+	WorkerLLMProfileIDs *[]int64
+	PlannerLLMProfileID *int64
+	Name                *string
+	Pinned              *bool
 }
 
 // UpdateTask applies a partial task name/pin mutation and returns the updated row.
 // Re-pinning an already pinned task preserves its original position.
 func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
+	if patch.WorkerCount != nil && (*patch.WorkerCount < 0 || *patch.WorkerCount > MaxTaskWorkerCount) {
+		return nil, fmt.Errorf("Worker 数量必须在 0 到 %d 之间", MaxTaskWorkerCount)
+	}
+	if patch.PlannerLLMProfileID != nil {
+		if err := d.ValidatePlannerLLMProfileID(*patch.PlannerLLMProfileID); err != nil {
+			return nil, err
+		}
+	}
+	var workerProfiles any
+	if patch.WorkerLLMProfileIDs != nil {
+		if err := d.ValidateWorkerLLMProfileIDs(*patch.WorkerLLMProfileIDs); err != nil {
+			return nil, err
+		}
+		ids := append([]int64{}, (*patch.WorkerLLMProfileIDs)...)
+		raw, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		workerProfiles = string(raw)
+	}
+
 	task, err := scanTask(d.QueryRow(`UPDATE tasks SET
 	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
 	pinned_at = CASE
 		WHEN $4::boolean IS NULL THEN pinned_at
 		WHEN $4::boolean THEN COALESCE(pinned_at, now())
 		ELSE NULL
-	END
+	END,
+ worker_count=COALESCE($5::integer,worker_count),
+ worker_llm_profile_ids=COALESCE($6::jsonb,worker_llm_profile_ids),
+ planner_llm_profile_id=COALESCE($7::bigint,planner_llm_profile_id)
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned))
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.WorkerCount, workerProfiles, patch.PlannerLLMProfileID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -702,4 +757,49 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		return result, err
 	}
 	return result, tx.Commit()
+}
+
+const MaxTaskWorkerCount = 50
+
+// ValidateWorkerLLMProfileIDs checks references only; credentials stay in llm_profiles.
+// Position is the Worker ordinal; zero means task default, empty restores legacy routing.
+func (d *DB) ValidateWorkerLLMProfileIDs(ids []int64) error {
+	if len(ids) > MaxTaskWorkerCount {
+		return fmt.Errorf("最多分配 %d 个 Worker", MaxTaskWorkerCount)
+	}
+	for _, id := range ids {
+		if id < 0 {
+			return fmt.Errorf("LLM 配置 ID 不能为负数")
+		}
+		if id == 0 {
+			continue
+		}
+		profile, err := d.ProfileByID(id)
+		if err != nil {
+			return err
+		}
+		if profile == nil {
+			return fmt.Errorf("LLM 配置 #%d 不存在", id)
+		}
+	}
+	return nil
+}
+
+// ValidatePlannerLLMProfileID validates references without copying credentials.
+// Zero preserves legacy role binding / task chain / global routing.
+func (d *DB) ValidatePlannerLLMProfileID(id int64) error {
+	if id < 0 {
+		return fmt.Errorf("Planner LLM 配置 ID 不能为负数")
+	}
+	if id == 0 {
+		return nil
+	}
+	profile, err := d.ProfileByID(id)
+	if err != nil {
+		return err
+	}
+	if profile == nil {
+		return fmt.Errorf("Planner LLM 配置 #%d 不存在", id)
+	}
+	return nil
 }

@@ -348,6 +348,9 @@ export const api = {
     description: string;
     goal: string;
     llmProfileIds?: number[];
+    workerCount?: number;
+    workerLLMProfileIds?: number[];
+    plannerLLMProfileId?: number;
     sourceTaskIds?: string[];
     companyIds?: number[];
     timeoutSeconds?: number;
@@ -363,6 +366,9 @@ export const api = {
       description: input.description,
       goal: input.goal,
       llm_profile_ids: input.llmProfileIds ?? [],
+      worker_count: input.workerCount ?? 0,
+      worker_llm_profile_ids: input.workerLLMProfileIds ?? [],
+      planner_llm_profile_id: input.plannerLLMProfileId ?? 0,
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
@@ -374,7 +380,7 @@ export const api = {
       auth_config: input.authConfig?.enabled ? input.authConfig : undefined,
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
-  updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
+  updateTask: (id: string, input: { name?: string; pinned?: boolean; worker_count?: number; worker_llm_profile_ids?: number[]; planner_llm_profile_id?: number }) => patch<Task>(`/tasks/${id}`, input),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),

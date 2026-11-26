@@ -27,6 +27,10 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { TaskLLMSettings } from "@/components/task-llm-settings";
+import { TaskPlannerModel } from "@/components/task-planner-model";
+import { TaskWorkerModels } from "@/components/task-worker-models";
+import { TaskWorkerCount } from "@/components/task-worker-count";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -485,6 +489,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       <TaskEgressCard taskId={taskId} status={task?.status} />
       <TaskProgramProfileCard taskId={taskId} />
       {/* 任务级登录凭据（v0.4.8）：摘要 + 一次真实登录自检；未配置时不渲染。 */}
+      <TaskLLMSettings task={task} onUpdated={(patch) => setTask((current) => current ? { ...current, ...patch } : current)} />
+      <TaskPlannerModel task={task} onUpdated={setTask} />
+      <TaskWorkerCount task={task} onUpdated={setTask} />
+      <TaskWorkerModels task={task} onUpdated={setTask} />
       <TaskAuthCard taskId={taskId} />
       {/* 证据附件（v0.4.9）：截图缩略图 + 数据样本/日志列表 + 证据包下载。 */}
       <TaskArtifactsCard taskId={taskId} />

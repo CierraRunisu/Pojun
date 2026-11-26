@@ -165,6 +165,10 @@ type Engine struct {
 	// (for example an exhausted failover chain) — there is no global-pair fallback.
 	resolve              func(t *Task) (*agent.Planner, *agent.Worker)
 	resolveAuthoritative bool
+	workerResolve        func(*Task, WorkerSlot) (*agent.Worker, error)
+	workerPools          sync.Map
+	slotPlans            sync.Map
+	slotState            sync.Map
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
@@ -349,6 +353,8 @@ func (e *Engine) StopTask(taskID string) {
 	}
 	e.runtimeMu.Unlock()
 
+	e.workerPools.Delete(taskID)
+	e.slotPlans.Delete(taskID)
 	e.started.Delete(taskID)
 	e.lastAct.Delete(taskID)
 	e.llmCalls.Delete(taskID)
@@ -384,6 +390,10 @@ func (e *Engine) Resume(t *Task) {
 	// is waiting for task operations to drain.
 	if t == nil {
 		return
+	}
+	if e.m != nil && e.IsPaused(t.ID) && e.Started(t.ID) {
+		e.ReconcileWorkers(t)
+		e.waitWorkerReconciliation(t)
 	}
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
@@ -966,7 +976,6 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
-	workers := e.m.Workers()
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -974,10 +983,16 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 	if _, loaded := e.started.LoadOrStore(t.ID, true); loaded {
 		e.deleteMu.RUnlock()
+		e.ReconcileWorkers(t)
 		t.Notify() // already running — just nudge a planning round
 		return
 	}
-	rt := e.registerTaskRoutines(ctx, t.ID, 1+workers)
+	rt := e.registerTaskRoutines(ctx, t.ID, 1)
+	pool := &taskWorkerPool{runtime: rt, task: t, loops: map[string]*workerSlotRuntime{}}
+	e.workerPools.Store(t.ID, pool)
+	pool.mu.Lock()
+	e.reconcileWorkerSlotsLocked(pool, e.desiredWorkerSlots(t))
+	pool.mu.Unlock()
 	e.deleteMu.RUnlock()
 	// created→running：任务真正开跑后状态列必须与事实一致（此前 bootstrap 准入不写
 	// running，线上任务跑了数小时 DB 里仍是 created）。仅 created 时写，避免覆盖
@@ -998,10 +1013,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	})
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
-	for i := 0; i < workers; i++ {
-		name := fmt.Sprintf("work#%d", i+1)
-		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
-	}
+
 	e.startDeadlineCoordinator(ctx, t) // 任务级超时定时器(仅 timeout>0;去重)
 	// 仅在「完全没有活动意图(open+running)」时才 kick 首轮规划。带种子意图的任务:种子已
 	// 是 open,或已被上面刚起的 worker 抢先 claim 成 running——两种都算「有活干」,一律跳过
@@ -1409,22 +1421,41 @@ func (e *Engine) handlePlannerRoundOutcome(t *Task, round int64, triggers []agen
 	}
 }
 
-func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
+func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot, control *workerSlotRuntime) {
+	name := slot.Name
+	idleCtx := control.idleCtx
 	for {
 		select {
-		case <-ctx.Done():
+		case <-idleCtx.Done():
 			return
 		default:
 		}
-		_, worker := e.snapshotFor(t)
+
+		var worker *agent.Worker
+		var resolveErr error
+		if slot.ProfileID > 0 || slot.TaskDefault {
+			if e.workerResolve == nil {
+				resolveErr = errors.New("worker slot resolver unavailable")
+			} else {
+				worker, resolveErr = e.workerResolve(t, slot)
+			}
+		} else {
+			_, worker = e.snapshotFor(t)
+		}
+		if resolveErr != nil {
+			e.reportSlotAvailability(t, slot, resolveErr)
+		} else {
+			e.slotState.Delete(t.ID + "/" + slot.Name)
+		}
+
 		if worker == nil {
-			if sleepCtx(ctx, 1500*time.Millisecond) {
+			if sleepCtx(idleCtx, 1500*time.Millisecond) {
 				return
 			}
 			continue
 		}
 		if e.IsPaused(t.ID) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
+			if sleepCtx(idleCtx, 1000*time.Millisecond) {
 				return
 			}
 			continue // user-paused: don't claim/execute intents
@@ -1433,13 +1464,13 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			return
 		}
 		if e.isSettling(t.ID) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
+			if sleepCtx(idleCtx, 1000*time.Millisecond) {
 				return
 			}
 			continue // 任务超时收尾中:不再领新意图(在跑的自行收尾,协调器等其 drain)
 		}
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
+			if sleepCtx(idleCtx, 1000*time.Millisecond) {
 				return
 			}
 			continue // 任务已终态(done/failed/timeout):停止领取遗留意图,别在完成后空跑 frontier
@@ -1447,9 +1478,22 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
-		claimed := e.runWorkerStep(ctx, t, name, worker)
+
+		control.pool.mu.Lock()
+		if idleCtx.Err() != nil {
+			control.pool.mu.Unlock()
+			e.decInflight(t.ID)
+			return
+		}
+		intent := e.claimNext(t, name)
+		control.pool.mu.Unlock()
+		claimed := intent != nil
+		if claimed {
+			e.runIntent(ctx, t, name, worker, intent, "", "")
+		}
+
 		e.decInflight(t.ID)
-		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
+		if !claimed && sleepCtx(idleCtx, 800*time.Millisecond) {
 			return
 		}
 	}
@@ -1836,16 +1880,32 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 			e.decInflight(t.ID)
 		}
 	}()
-	_, worker := e.snapshotFor(t)
-	if worker == nil {
-		return fmt.Errorf("worker 尚未就绪")
-	}
 	node, err := t.Store.GetNode(intentID)
 	if err != nil {
 		return err
 	}
 	if node == nil || node.Kind != db.KindIntent {
 		return fmt.Errorf("intent not found")
+	}
+
+	owner := node.Owner
+	_, worker := e.snapshotFor(t)
+	if value, ok := e.slotPlans.Load(t.ID); ok {
+		if slot, exists := value.(map[string]WorkerSlot)[owner]; exists && (slot.ProfileID > 0 || slot.TaskDefault) {
+			if e.workerResolve == nil {
+				return errors.New("worker slot resolver unavailable")
+			}
+			worker, err = e.workerResolve(t, slot)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if worker == nil {
+		return fmt.Errorf("worker 尚未就绪")
+	}
+	if owner == "" {
+		owner = "chat"
 	}
 	changed, err := t.Store.CompareAndSetIntentState(intentID, "paused", "running")
 	if err != nil {
@@ -1854,7 +1914,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	if !changed {
 		return fmt.Errorf("%w: 意图不再是 paused 状态", db.ErrIntentStateConflict)
 	}
-	node.State, node.Owner = "running", "chat"
+	node.State, node.Owner = "running", owner
 	// Record the human turn as a visible activity BEFORE the run starts, so it is
 	// ordered ahead of any worker step and never appears without the run happening.
 	// Keep the UI copy concise; ExecuteWithMessage writes the server-resolved
@@ -1864,7 +1924,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)
-		e.runIntent(ctx, t, "chat", worker, node, requestID, agentMessage)
+		e.runIntent(ctx, t, owner, worker, node, requestID, agentMessage)
 	}()
 	return nil
 }
@@ -1932,4 +1992,58 @@ func (e *Engine) intentRequiresPending(t *Task, in *db.Node) bool {
 		}
 	}
 	return false
+}
+
+// workerSlotsForTask applies per-task assignments independently of concurrency.
+// Tasks without assignments retain the original global model-pool behavior.
+func workerSlotsForTask(t *Task, pools []WorkerPool, global int) ([]WorkerSlot, error) {
+	if t != nil {
+		state := t.lifecycleSnapshot()
+		if len(state.WorkerLLMProfileIDs) > 0 {
+			// The global pool still determines inherited concurrency, never these models.
+			count := workerCountForTask(t, global)
+			slots, err := ExpandWorkerSlots(nil, count)
+			if err != nil {
+				return nil, err
+			}
+			for i := range slots {
+				slots[i].TaskDefault = true
+				if i < len(state.WorkerLLMProfileIDs) {
+					slots[i].ProfileID = state.WorkerLLMProfileIDs[i]
+				}
+			}
+			return slots, nil
+		}
+		if state.WorkerCount > 0 {
+			return ExpandWorkerSlots(nil, workerCountForTask(t, global))
+		}
+	}
+	return ExpandWorkerSlots(pools, global)
+}
+
+func workerCountForTask(t *Task, global int) int {
+	count := 0
+	if t != nil {
+		count = t.lifecycleSnapshot().WorkerCount
+	}
+	if count > 0 {
+		// Direct database edits can bypass validation; cap those values so the
+		// engine never starts more than the supported per-task worker count.
+		if count > db.MaxTaskWorkerCount {
+			return db.MaxTaskWorkerCount
+		}
+		return count
+	}
+	return global
+}
+
+func (e *Engine) SetWorkerResolver(fn func(*Task, WorkerSlot) (*agent.Worker, error)) {
+	e.workerResolve = fn
+}
+func (e *Engine) reportSlotAvailability(t *Task, slot WorkerSlot, err error) {
+	key := t.ID + "/" + slot.Name
+	if _, loaded := e.slotState.LoadOrStore(key, true); loaded {
+		return
+	}
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", IsError: true, Summary: slot.Name + " 的指定模型不可用，暂停领取任务，不回退默认模型", Detail: err.Error()})
 }

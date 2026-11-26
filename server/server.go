@@ -238,6 +238,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Every task uses a stable task router. An empty explicit chain is resolved by
 	// that router through Agent bindings and then the global provider, so adding a
 	// first chain to a running task takes effect on its very next LLM call.
+	s.engine.SetWorkerResolver(s.workerForTaskSlot)
 	s.engine.SetAuthoritativeAgentResolver(func(t *Task) (*agent.Planner, *agent.Worker) {
 		if !s.taskRuntimeAvailable(t, "planner", "worker") {
 			return nil, nil
@@ -1752,6 +1753,9 @@ func truncateReply(s string) string {
 }
 
 type createTaskReq struct {
+	WorkerCount          int      `json:"worker_count"`
+	WorkerLLMProfileIDs  []int64  `json:"worker_llm_profile_ids"`
+	PlannerLLMProfileID  int64    `json:"planner_llm_profile_id"`
 	Name                 string   `json:"name,omitempty"` // 可选任务名称;省略/空=未命名
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
@@ -1775,6 +1779,19 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+
+	if req.WorkerCount < 0 || req.WorkerCount > db.MaxTaskWorkerCount {
+		writeErr(w, 400, "Worker 数量必须在 0 到 50 之间")
+		return
+	}
+	if err := s.m.pg.ValidateWorkerLLMProfileIDs(req.WorkerLLMProfileIDs); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.m.pg.ValidatePlannerLLMProfileID(req.PlannerLLMProfileID); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	if strings.TrimSpace(req.Description) == "" {
@@ -1827,7 +1844,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
-		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
+		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID, WorkerCount: req.WorkerCount, WorkerLLMProfileIDs: req.WorkerLLMProfileIDs, PlannerLLMProfileID: req.PlannerLLMProfileID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled: req.CoverageEnabled,
@@ -3728,13 +3745,14 @@ func (s *Server) settingsPayload() map[string]any {
 		"web_search_backend":     backend,
 		"brave_key_set":          strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":         strings.TrimSpace(tavilyKey) != "",
-		"web_search_proxy":       proxy,                                                     // 独立出口代理(http/https/socks5)，空=直连
-		"global_proxy":           s.m.GlobalProxy(),                                         // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
-		"artifact_max_count":     func() int { c, _ := s.m.pg.ArtifactQuota(); return c }(), // #45/#50 证据附件限额（生效值）
+		"web_search_proxy":       proxy,
+		"global_proxy":           s.m.GlobalProxy(),
+		"artifact_max_count":     func() int { c, _ := s.m.pg.ArtifactQuota(); return c }(),
 		"artifact_max_bytes":     func() int64 { _, b := s.m.pg.ArtifactQuota(); return b }(),
-		"install_proxy":          s.installProxy(),            // 装机代理：用于宿主工具安装和程序更新等维护请求
-		"python_interpreter":     strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
-		"workers":                s.m.Workers(),               // 并发工作 agent 数(默认3)；对之后启动的任务生效
+		"install_proxy":          s.installProxy(),
+		"python_interpreter":     strings.TrimSpace(pyStored),
+		"worker_pools":           s.m.WorkerPools(),
+		"workers":                s.m.Workers(),
 		// 冷节点压缩的输出预算与墙钟上限。0 = 用默认值(32768 token / 20 分钟)。
 		"compaction_max_tokens":      s.m.CompactionTokens(),
 		"compaction_timeout_seconds": s.m.CompactionTimeout(),
@@ -3833,11 +3851,12 @@ func (s *Server) pgDetectPython(w http.ResponseWriter, r *http.Request) {
 // off, agents get no proxy config, no traffic tools, and no proxy prompt content.
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TrafficCapture       *bool   `json:"traffic_capture"`
-		TrafficRetentionDays *int    `json:"traffic_retention_days"`
-		AgentTrafficBinding  *bool   `json:"agent_traffic_binding"`
-		LLMRecord            *bool   `json:"llm_record"` // LLM 录制开关（默认关）；即时生效，无需重建 agent
-		LLMRecordBodyMode    *string `json:"llm_record_body_mode"`
+		WorkerPools          *[]WorkerPool `json:"worker_pools"`
+		TrafficCapture       *bool         `json:"traffic_capture"`
+		TrafficRetentionDays *int          `json:"traffic_retention_days"`
+		AgentTrafficBinding  *bool         `json:"agent_traffic_binding"`
+		LLMRecord            *bool         `json:"llm_record"` // LLM 录制开关（默认关）；即时生效，无需重建 agent
+		LLMRecordBodyMode    *string       `json:"llm_record_body_mode"`
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear.
 		WebSearchEnabled *bool   `json:"web_search_enabled"`
@@ -3984,7 +4003,19 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.Workers != nil {
+
+	if req.WorkerPools != nil {
+		var legacy []int
+		if req.Workers != nil {
+			legacy = []int{*req.Workers}
+		}
+		if err := s.m.SetWorkerPools(*req.WorkerPools, legacy...); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		s.engine.ReconcileDefaultWorkers()
+	}
+	if req.Workers != nil && req.WorkerPools == nil && len(s.m.WorkerPools()) == 0 {
 		if err := s.m.SetWorkers(*req.Workers); err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -4403,6 +4434,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	s.engine.ReconcileDefaultWorkers()
 	writeJSON(w, 200, s.settingsPayload())
 }
 

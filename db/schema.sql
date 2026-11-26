@@ -1771,6 +1771,11 @@ CREATE TABLE IF NOT EXISTS credential_access_log (
 );
 CREATE INDEX IF NOT EXISTS idx_credential_audit ON credential_access_log(credential_id, at DESC);
 
+-- Isolated customization: task concurrency and explicit role assignments.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS worker_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS worker_llm_profile_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS planner_llm_profile_id BIGINT NOT NULL DEFAULT 0;
+
 -- LLM 选路转跳审计（llm_switch / llm_failover）按任务取历史时走偏索引：
 -- activity 上没有 kind 过滤，跨任务汇总在大会话上会退化为全表扫描。
 CREATE INDEX IF NOT EXISTS idx_act_llm_kind ON activity(exploration_id, id)

@@ -70,6 +70,7 @@ import type {
   TokenTotal,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { workerSessionResolution } from "@/lib/worker-session-resolution";
 
 // resolutionLabel names the LLM a session runs on. The badge shows this alone and
 // keeps the model id in its tooltip. Env-backed configs can arrive without a name,
@@ -383,6 +384,7 @@ function intentToSession(n: TaskNode): Session {
     live: !n.inherited && state === "running",
     last_activity: n.ts,
     intent_id: n.id,
+    worker: n.owner,
     source_task_id: n.source_task_id,
     inherited: n.inherited,
   };
@@ -1659,7 +1661,8 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     if (!llmResolutions || session.inherited || session.role === "system") return undefined;
     if (session.role === "mainagent") return llmResolutions.mainagent;
     if (session.role === "planner") return llmResolutions.planner;
-    return llmResolutions.worker;
+    const key = taskScopedKey(taskId, `intent:${session.intent_id ?? session.id}`);
+    return workerSessionResolution(llmResolutions, session, store[key]?.items ?? []);
   };
   const activeResolution = resolutionForSession(active);
   const activeAssets =

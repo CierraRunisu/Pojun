@@ -32,6 +32,9 @@ export interface Task {
   engine_mode?: EngineMode;
   tokens?: TokenTotal; // whole-task token consumption
   llm_profile_id?: number; // LLM profile used; absent = default profile
+  worker_count?: number;
+  worker_llm_profile_ids?: number[];
+  planner_llm_profile_id?: number;
   llm_profile_ids?: number[]; // ordered task-level failover chain
   active_llm_profile_id?: number; // profile used by the next LLM call
   llm_failover_state?: "default" | "ready" | "chain_exhausted" | string;
@@ -548,6 +551,7 @@ export interface TaskNode {
   priority: number; // 0..10
   state: string; // GoalState | IntentState | FindingState | HintState
   origin: string;
+  owner?: string;
   ts: string;
   source_task_id?: string;
   inherited?: boolean;
@@ -814,7 +818,7 @@ export interface TaskLLMResolution {
   name: string;
   format: string;
   model: string;
-  source: "task_chain" | "agent_binding" | "global_profile" | "environment" | "global";
+  source: "task_chain" | "agent_binding" | "global_profile" | "environment" | "global" | "worker_assignment" | "planner_assignment";
   available: boolean;
   reason?: string;
   effort?: string;
@@ -825,6 +829,10 @@ export interface TaskLLMResolutions {
   mainagent: TaskLLMResolution;
   planner: TaskLLMResolution;
   worker: TaskLLMResolution;
+  workers?: Record<string, TaskLLMResolution>;
+  workers_pending?: Record<string, TaskLLMResolution>;
+  workers_applied?: boolean;
+  workers_converged?: boolean;
 }
 
 // ---- Agent triggers (P3 调度，仅自定义 agent) ----
@@ -1135,6 +1143,7 @@ export interface Session {
   live: boolean;
   last_activity: string;
   intent_id?: string;
+  worker?: string;
   source_task_id?: string;
   inherited?: boolean;
   seg?: number; // main-agent session: which conversation segment (0 = original)

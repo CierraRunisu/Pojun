@@ -30,6 +30,12 @@ func rawString(raw json.RawMessage) string {
 
 // ---- Task (frontend "Task") ---- created_at as RFC3339, plus a derived status.
 type TaskDTO struct {
+	WorkerCount         int     `json:"worker_count"`
+	WorkerLLMProfileIDs []int64 `json:"worker_llm_profile_ids"`
+	PlannerLLMProfileID int64   `json:"planner_llm_profile_id"`
+	WorkerActualCount   int     `json:"worker_actual_count"`
+	WorkerTargetCount   int     `json:"worker_target_count"`
+
 	ID                 string             `json:"id"`
 	ExplorationID      int64              `json:"exploration_id"`
 	Name               string             `json:"name"` // 可选任务名称;空=未命名
@@ -133,7 +139,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		LLMFailoverReason:  llmState.FailoverReason,
 		SourceTaskIDs:      sourceIDs,
 		CompanyIDs:         lifecycle.CompanyIDs,
-		CoverageEnabled:    t.CoverageEnabled,
+		CoverageEnabled:    t.CoverageEnabled, WorkerCount: lifecycle.WorkerCount, WorkerLLMProfileIDs: append([]int64{}, lifecycle.WorkerLLMProfileIDs...), PlannerLLMProfileID: lifecycle.PlannerLLMProfileID,
 	}
 }
 
@@ -177,6 +183,7 @@ func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
 // ---- TaskNode (frontend "TaskNode") — frontier, intents, exploration graph nodes ----
 
 type TaskNodeDTO struct {
+	Owner        string `json:"owner,omitempty"`
 	ID           string `json:"id"`
 	Type         string `json:"type"` // db Node.Kind
 	Payload      string `json:"payload,omitempty"`
@@ -196,8 +203,8 @@ type TaskNodeDTO struct {
 
 func taskNodeDTO(n *db.Node) TaskNodeDTO {
 	d := TaskNodeDTO{
-		ID:            i64s(n.ID),
-		Type:          n.Kind,
+		ID:   i64s(n.ID),
+		Type: n.Kind, Owner: n.Owner,
 		Payload:       rawString(n.Payload),
 		DeleteReason:  n.DeleteReason,
 		BlockedReason: n.BlockedReason,
