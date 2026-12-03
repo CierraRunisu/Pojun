@@ -21,7 +21,7 @@ func TestScannerGuidanceInjectsPlatformUA(t *testing.T) {
 }
 
 // TestScannerGuidanceNoBareToolCalls：每条 sqlmap 命令必须带 --user-agent 与
-// 单线程慢扫参数；ffuf/gobuster/nuclei 必须带 UA 覆盖。
+// 单线程默认；ffuf/gobuster/nuclei 必须带 UA 覆盖。
 func TestScannerGuidanceNoBareToolCalls(t *testing.T) {
 	// 取 guidance 里所有 sqlmap 命令段（反引号内的命令）。
 	cmds := backtickedCommands(scannerFirstGuidance)
@@ -38,8 +38,13 @@ func TestScannerGuidanceNoBareToolCalls(t *testing.T) {
 		if !strings.Contains(c, `--user-agent="`) {
 			t.Fatalf("sqlmap 模板缺 --user-agent（CRS 913 会按默认 UA 拦截）: %s", c)
 		}
-		if !strings.Contains(c, "--threads=1") || !strings.Contains(c, "--delay=1") {
-			t.Fatalf("sqlmap 模板缺单线程慢扫参数（--threads=1 --delay=1）: %s", c)
+		if !strings.Contains(c, "--threads=1") {
+			t.Fatalf("sqlmap 模板缺单线程默认（--threads=1）: %s", c)
+		}
+		// 内部版实测（v0.10.16）：--delay=1 会把 blind SQLi 拖到小时级，
+		// 模板不得硬性必带；提速/慢扫取舍必须是文字说明。
+		if strings.Contains(c, "--delay=") {
+			t.Fatalf("sqlmap 命令模板不得硬性注入 --delay（blind 注入取数被成倍拖长）: %s", c)
 		}
 	}
 	for _, tool := range []string{"ffuf", "nuclei"} {
@@ -150,5 +155,50 @@ func backtickedCommands(s string) []string {
 		}
 		out = append(out, s[:j])
 		s = s[j+1:]
+	}
+}
+
+// ── 扫描产出修复（#129 / 内部版 v0.10.16 教训下放）守门 ──
+
+// TestForegroundTimeoutDiscipline：Bash 前台 120 秒 × 30k 字典必然截断——
+// 硬尾巴必须交代超时事实、job_start 后台跑法与「小字典先行」。
+func TestForegroundTimeoutDiscipline(t *testing.T) {
+	for _, want := range []string{"120 秒", "job_start", "小字典", "轮询到进程终态"} {
+		if !strings.Contains(scannerFirstGuidance, want) {
+			t.Fatalf("scannerFirstGuidance 缺前台超时纪律关键词 %q", want)
+		}
+	}
+	// 「超时截断 ≠ 无命中」必须同时出现在 worker 与 planner 两侧。
+	if !strings.Contains(scannerFirstGuidance, "超时截断") {
+		t.Fatal("worker 侧缺「超时截断不算结论」口径")
+	}
+	for _, want := range []string{"先核对", "退出码", "复核意图"} {
+		if !strings.Contains(coverageMatrixPlannerGuidance, want) {
+			t.Fatalf("planner 侧缺「无命中核对」纪律关键词 %q", want)
+		}
+	}
+}
+
+// TestFindingMustReportInIntent：已确认漏洞必须本意图成单（否则方向被判完成、
+// 只存在于 fact 里的漏洞丢失——内部版实测教训）。
+func TestFindingMustReportInIntent(t *testing.T) {
+	if !strings.Contains(scannerFirstGuidance, "report_finding 成单") {
+		t.Fatal("worker 缺「已确认漏洞必须本意图 report_finding 成单」纪律")
+	}
+}
+
+// TestCoverageMatrixCapsBreadth：覆盖矩阵收敛铺面——同轮 ≤2 条补类、纵深优先。
+func TestCoverageMatrixCapsBreadth(t *testing.T) {
+	if !strings.Contains(coverageMatrixPlannerGuidance, "最多 2 条") {
+		t.Fatal("planner 缺「同轮矩阵补类最多 2 条」上限")
+	}
+	if !strings.Contains(coverageMatrixPlannerGuidance, "纵深") {
+		t.Fatal("planner 缺纵深优先口径")
+	}
+	// 过度早停防护：WAF/单次失败/未换向量 ≠ 前提失效。
+	for _, want := range []string{"WAF", "本质不同的"} {
+		if !strings.Contains(coverageMatrixPlannerGuidance, want) {
+			t.Fatalf("planner 缺「前提核对不过度早停」关键词 %q", want)
+		}
 	}
 }
