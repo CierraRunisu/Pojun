@@ -86,10 +86,13 @@ const skillRoutingGuidance = `
 - 未知面挖掘（越权/逻辑/竞态/状态机，没有现成 CVE 时）→ Skill("vuln-hunting")
 - API 面（REST/GraphQL/鉴权链）→ Skill("api-security-testing") 或 Skill("api-recon")
 - 侦察面（子域/端口/指纹/目录）→ Skill("attack-surface-recon")
-- APK/移动端 → Skill("binary-mobile-reversing")
+- APK/移动端 → Skill("binary-mobile-reversing")（深拆打包/签名/Hook 走 Skill("apk-reverse")）
 - 微信小程序（上传 .wxapkg/.zip、提到小程序/AppID/小程序码/wxapkg）→ Skill("mini-program")
 - 写报告口径 → Skill("pentest-output-standards")
 - SRC 方法论库（知识库 48 篇按需加载）→ Skill("src-hunting")
+- 原生二进制/固件/桌面端（ELF/PE/Mach-O/.so/Go/Rust 二进制、打包可执行，非 APK）→ Skill("rea-binary-reversing")
+- App 行为分析（动态 Hook/进程与网络行为/静态-动态对照，静态解释不了时）→ Skill("rea-app-behavior-analysis")
+- 逆向后验证（签名复算/密钥实调/接口实打/最小 PoC/版本差异对照）→ Skill("rea-vuln-verification")
 规则：意图里出现上述场景时，**第一步就加载对应技能**再动手；技能里的命令模板优先于你现编的命令。
 `
 

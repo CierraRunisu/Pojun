@@ -436,6 +436,12 @@ var builtinSkillVisibility = map[string][]string{
 	"cloud-k8s-hunting":           {"planner", "pentest", "worker"},
 	"network-service-enumeration": {"planner", "pentest", "worker"},
 	"cn-oa-hunting":               {"planner", "pentest", "worker"},
+	// rea 技能线（issue #119，方法论翻译自 morluto/rea，MIT）：
+	// 二进制逆向与逆向结论验证是执行面手法（worker/pentest）；
+	// App 行为分析产出接口/风控/行为线索，planner 据它判方向与派单。
+	"rea-binary-reversing":      {"pentest", "worker"},
+	"rea-app-behavior-analysis": {"planner", "pentest", "worker"},
+	"rea-vuln-verification":     {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
