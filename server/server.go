@@ -258,6 +258,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.listeners = listener.NewManager()
 	agent.SetListenerManager(s.listeners)
+	// 带外回调检测（OAST）：manager 启动时按 config 开启（只绑 loopback），
+	// 这里把实例注入 agent 工具层；nil（未启用/启动失败）时 oast_token/
+	// oast_poll 调用返回未启用错误。
+	agent.SetOAST(m.OAST())
 	s.egress = egress.NewManager()
 	if m.pg != nil {
 		if vs, verr := vault.Open(keyDir, dataDir, m.pg); verr != nil {

@@ -3309,6 +3309,9 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.kbSearch(), t.kbGet(), t.kbMarkUsed(),
 		// listener_*：回连接收器（红队 C2 前置）——start/stop 走 ask 审批，sessions 只读。
 		t.listenerStart(), t.listenerStop(), t.listenerSessions(),
+		// oast_token / oast_poll：带外回调检测（盲 SSRF/XXE/无回显注入的确定性证据）。
+		// 监听器由服务端启动时开启（只绑 loopback），token 铸造/轮询无需审批。
+		t.oastToken(), t.oastPoll(),
 		// auth_request：用资产上已登记的凭据组装带认证的请求（横向/越权验证的前提）。
 		t.authRequest(),
 		// diff_responses：对比两个响应的结构性差异（越权/可枚举/状态机三类的共同基础）。

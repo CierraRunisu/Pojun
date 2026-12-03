@@ -2131,3 +2131,35 @@ CREATE TABLE IF NOT EXISTS webshell_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_webshell_audit ON webshell_audit(webshell_id, at DESC);
 CREATE INDEX IF NOT EXISTS idx_webshell_audit_task ON webshell_audit(task_id);
+
+-- ============================================================================
+-- OAST 带外回调检测（移植自 failsafe-artex/oast，HTTP-only）。
+-- token 按任务铸造并注入 payload；目标回连监听器即证明无回显场景
+-- （盲 SSRF/XXE/无回显注入）的请求成立。表结构与 db/oast.go 的
+-- oastSchema 常量保持同步；启动时 EnsureOASTTables 再执行同一份 DDL（幂等）。
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS oast_tokens (
+    token       TEXT PRIMARY KEY,
+    task_id     BIGINT NOT NULL DEFAULT 0,
+    label       TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oast_tokens_task ON oast_tokens(task_id);
+
+CREATE TABLE IF NOT EXISTS oast_interactions (
+    id          BIGSERIAL PRIMARY KEY,
+    token       TEXT NOT NULL,
+    task_id     BIGINT NOT NULL DEFAULT 0,
+    proto       TEXT NOT NULL DEFAULT 'http',
+    method      TEXT NOT NULL DEFAULT '',
+    host        TEXT NOT NULL DEFAULT '',
+    path        TEXT NOT NULL DEFAULT '',
+    peer        TEXT NOT NULL DEFAULT '',
+    user_agent  TEXT NOT NULL DEFAULT '',
+    body        TEXT NOT NULL DEFAULT '',
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finding_id  BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_oast_interactions_token ON oast_interactions(token, id);
+CREATE INDEX IF NOT EXISTS idx_oast_interactions_task ON oast_interactions(task_id, id);

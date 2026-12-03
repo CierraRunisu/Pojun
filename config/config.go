@@ -26,10 +26,26 @@ type Database struct {
 	SSLMode  string `json:"sslmode"`
 }
 
+// OASTConfig 是带外回调检测（OAST）的配置段。
+type OASTConfig struct {
+	// Enabled 开启 HTTP 回调监听器。默认关闭；开启后只绑 loopback
+	// （listen_addr），公网可达性由操作员用隧道/端口转发自行解决。
+	Enabled bool `json:"enabled"`
+	// ListenAddr 监听地址，只接受 loopback 主机（默认 127.0.0.1:16515）。
+	ListenAddr string `json:"listen_addr"`
+	// ExternalBase 外部可达的回调基地址（例如隧道的 https 端点）。为空时
+	// 铸造的回调 URL 指向 loopback 监听器，仅同机测试可用。
+	ExternalBase string `json:"external_base"`
+	// Zone 可选：设置后额外铸造 host 形态回调（token.zone），适配只需要
+	// 主机名的 payload。不启动 DNS 监听，需操作员把泛域名指向隧道。
+	Zone string `json:"zone"`
+}
+
 // Config is the on-disk config file shape.
 type Config struct {
-	Database Database `json:"database"`
-	SkillDir string   `json:"skill_dir"`
+	Database Database   `json:"database"`
+	SkillDir string     `json:"skill_dir"`
+	OAST     OASTConfig `json:"oast"`
 }
 
 // BaseDir is the directory that anchors all runtime artifacts (config.json and

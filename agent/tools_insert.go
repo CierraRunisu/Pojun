@@ -738,6 +738,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.kbSearch(), t.kbGet(), t.kbMarkUsed(),
 		// listener_*：回连接收器（红队 C2 前置）——start/stop 走 ask 审批，sessions 只读。
 		t.listenerStart(), t.listenerStop(), t.listenerSessions(),
+		// oast_token / oast_poll：带外回调检测——worker 注入 payload 后轮询回连证据。
+		t.oastToken(), t.oastPoll(),
 		// 原生 C2（脚本植入体）：监听器/载荷/会话/审批/任务/事件——监听器与
 		// 载荷/任务类走 ask 审批（能力边界变更），查询类只读。
 		t.c2ListenerCreate(), t.c2ListenerStart(), t.c2ListenerStop(), t.c2Payload(),
@@ -828,6 +830,8 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.viewImage(),
 		// listener_*：回连接收器（红队 C2 前置）——start/stop 走 ask 审批，sessions 只读。
 		t.listenerStart(), t.listenerStop(), t.listenerSessions(),
+		// oast_token / oast_poll：带外回调检测——人在环路上也能铸造 token 验证盲打。
+		t.oastToken(), t.oastPoll(),
 		// 原生 C2（脚本植入体）：监听器/载荷/会话/审批/任务/事件——能力变更类走 ask 审批。
 		t.c2ListenerCreate(), t.c2ListenerStart(), t.c2ListenerStop(), t.c2Payload(),
 		t.c2Sessions(), t.c2SessionApprove(), t.c2Task(), t.c2Tasks(), t.c2TaskApprove(), t.c2TaskCancel(), t.c2Events(),
