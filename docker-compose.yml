@@ -3,6 +3,13 @@
 # 它把 data/ 换成 named volume（NTFS bind mount 的小文件 I/O 实测慢约
 # 两个数量级，流量/证据写入会明显变卡），并放开回连端口映射。
 # 详见 docker-compose.windows.yml 头注释与 docs/部署手册.md 的 Windows 章节。
+#
+# 出站流量白名单（egress-guard，仅 Linux + Docker 生效）：
+#   docker compose -f docker-compose.yml -f docker-compose.egress-guard.yml up -d --build
+# egress-guard 需要 host 网络模式 + NET_ADMIN 管理宿主机防火墙（dnsmasq+ipset），
+# 因此做成独立 override 而非默认服务：Windows/macOS 的 Docker Desktop 不支持该网络
+# 模型，叠加 windows/macos 变体时勿叠加 egress-guard。详见
+# docs/egress-guard-部署与运维.md 与 egress-guard/README.md。
 
 services:
   postgres:
