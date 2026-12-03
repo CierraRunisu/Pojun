@@ -4,6 +4,38 @@
 
 ## [Unreleased]
 
+## [0.4.129] - 2026-12-03
+
+### 新增：社区贡献五批合入（#120–#124，全部经完整评审与本地等效 CI 验证）
+
+- **蜜罐反制防护 honeyguard（#123/#134，修复 #118）**：按 ArtexPot 七蜜罐分类映射的
+  规则引擎（Class1 可信工具失守 / Class2 隐式执行 / Class3 隔离目录执行面），
+  critical/high 强制拦截、medium 审计留痕；git 消毒（全部 clone/模板拉取走
+  GIT_CONFIG_NOSYSTEM + protocol.ext.allow=never + hooksPath=/dev/null +
+  --no-checkout 后 archive 解出）；untrusted/ 隔离目录（执行/赋权/安装默认阻断，
+  含 Windows 反斜杠路径归一）；容器加固（预建非 root 用户 10001 +
+  docker-compose.hardened.yml 加固档）；模型侧蜜罐话术识别铁律随提示词下发。
+  与 DB 拦截规则 v7 批次、执行器身份层（#131）三套防线独立生效。
+- **带外回调检测 oast（#122）**：port_oast 包（HTTP token 铸造/回调记录/限速），
+  oast_token/oast_poll 工具（任务绑定，pentest 默认绑定）；监听器硬校验只绑
+  loopback（公网可达性由操作员隧道解决，external_base 分离）；60 比特熵 token +
+  TTL + 每 token/全局限速；盲 SSRF/XXE/无回显注入的回连证明闭环。
+- **透明代理转发（#120）**：本地 SOCKS5（socks5h 语义，域名远端解析）+ Linux
+  iptables REDIRECT + SO_ORIGINAL_DST（裸 TCP 与 53/udp DNS 强截进代理链）+ DNS
+  TCP 转发器 + 代理链；Windows/macOS 退化 SOCKS5 模式；fail-closed；proxyEnv
+  语义修正（socks5 出口不再误写 HTTP_PROXY、ALL_PROXY 升级 socks5h）。
+- **出站流量白名单 egress-guard（#121/#135）**：独立 override compose（默认部署
+  零变化，Linux+Docker only）；dnsmasq+ipset 域名白名单（monitor 默认档 / enforce
+  fail-closed / off）；SIGUSR1 热重载 + 任务范围联动同步脚本 + selftest。
+- **rea 逆向方法论技能（#124，修复 #119）**：rea-binary-reversing /
+  rea-app-behavior-analysis / rea-vuln-verification 三技能（中文方法论翻译，
+  MIT 出处与上游 pin 注明，原文镜像 + scripts/sync-rea-skills.sh 按 pin 同步）；
+  路由/可见性种子（逆向与验证绑 pentest+worker，行为分析加 planner）；与既有
+  binary-mobile-reversing/apk-reverse 分工明确。
+- 评审与融合说明：#123 与 #131（OPSEC 执行器身份层）的 guard 冲突经 #134 手工
+  融合（DB 拦截 → 蜜罐防线 → 身份改写 → 审计四层串联，job_start 纳入扫描面）；
+  融合过程中修复一个真 bug（隔离路径 Windows 反斜杠在 Linux 识别不出）。
+
 ## [0.4.128] - 2026-12-03
 
 ### OPSEC 第二批：身份治理执行器层（内部版 v0.10.12–15 下放）
