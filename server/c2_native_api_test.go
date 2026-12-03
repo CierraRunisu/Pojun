@@ -61,7 +61,7 @@ func TestNativeC2ListenerAndPayloadHTTP(t *testing.T) {
 	}
 	defer m.Close()
 	td := tempDir(t)
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	taskID := createC2TestTask(t, s)
 	tok, err := signJWT(s.currentJWTKey())
 	if err != nil {
@@ -134,7 +134,7 @@ func TestC2SessionApprovalFlowHTTP(t *testing.T) {
 	}
 	defer m.Close()
 	td := tempDir(t)
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	if s.c2native == nil {
 		t.Fatal("c2native must be initialized when pg is available")
 	}
@@ -284,7 +284,7 @@ func TestC2ApproveTaskRejectTerminates(t *testing.T) {
 	}
 	defer m.Close()
 	td := tempDir(t)
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	taskID := createC2TestTask(t, s)
 
 	tok := "agent-reject-token-" + c2RandHex(6)
@@ -335,7 +335,7 @@ func TestC2ApproveWritesEvent(t *testing.T) {
 	}
 	defer m.Close()
 	td := tempDir(t)
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	taskID := createC2TestTask(t, s)
 	tok := "agent-approve-token-" + c2RandHex(6)
 	l := &db.C2Listener{TaskID: taskID, Name: "agent-approve", Kind: "http",
@@ -374,7 +374,7 @@ func TestC2BeaconApprovalViaHTTP(t *testing.T) {
 	}
 	defer m.Close()
 	td := tempDir(t)
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	taskID := createC2TestTask(t, s)
 	if s.vault == nil {
 		t.Skip("vault unavailable")

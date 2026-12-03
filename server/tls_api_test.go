@@ -96,7 +96,7 @@ func TestTLSSaveSkipsTrialBindOnRuntimeAddr(t *testing.T) {
 	}
 	defer m.Close()
 	td := tempDir(t)
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 
 	// 占住一个真实端口并把它声明为“当前运行地址”，模拟 -addr 与已保存设置不一致
 	// 时的状态页：输入框显示运行地址，用户只改 HSTS 也会全量提交该地址。
@@ -151,7 +151,7 @@ func TestTLSDefaultsOffUntilExplicitlyEnabled(t *testing.T) {
 		t.Fatalf("清理设置: %v", err)
 	}
 	td := tempDir(t)
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	if got := s.TLSSettings().Mode; got != "off" {
 		t.Fatalf("默认应为 off（纯 HTTP），得到 %q", got)
 	}
@@ -172,7 +172,7 @@ func TestTLSDefaultsOffUntilExplicitlyEnabled(t *testing.T) {
 	if got := s.TLSSettings().Mode; got != "selfsigned" {
 		t.Fatalf("保存后应为 selfsigned，得到 %q", got)
 	}
-	s2 := New(context.Background(), m, td, td, td)
+	s2 := newTestServer(t, context.Background(), m, td, td, td)
 	if got := s2.TLSSettings().Mode; got != "selfsigned" {
 		t.Fatalf("显式启用后重启应保持 selfsigned，得到 %q", got)
 	}
@@ -183,7 +183,7 @@ func TestTLSDefaultsOffUntilExplicitlyEnabled(t *testing.T) {
 	}
 
 	// 设置页「启用 HTTPS（自签）」按钮走 POST /api/tls/selfsigned：立即生成并落库。
-	s3 := New(context.Background(), m, td, td, td)
+	s3 := newTestServer(t, context.Background(), m, td, td, td)
 	req2 := httptest.NewRequest(http.MethodPost, "/api/tls/selfsigned", strings.NewReader(`{"sans":[]}`))
 	w2 := httptest.NewRecorder()
 	s3.tlsSelfSigned(w2, req2)

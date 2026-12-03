@@ -88,7 +88,7 @@ func TestAutoResumeRunningTasks(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(t.Context(), m, td, td, td)
+	s := newTestServer(t, t.Context(), m, td, td, td)
 
 	// Create a task and set it to running (not paused).
 	task, err := m.CreateTask("auto-resume test", "goal", nil, 0, 0)

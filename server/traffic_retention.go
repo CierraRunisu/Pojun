@@ -390,7 +390,7 @@ func (s *Server) startTrafficRetentionWorker() {
 	if s == nil || s.ctx == nil {
 		return
 	}
-	go func() {
+	s.goBackground(func() {
 		timer := time.NewTimer(retentionFirstDelay)
 		defer timer.Stop()
 		for {
@@ -402,7 +402,7 @@ func (s *Server) startTrafficRetentionWorker() {
 				timer.Reset(retentionRunEvery)
 			}
 		}
-	}()
+	})
 }
 
 // runScheduledRetention runs traffic/LLM retention and the orphan patrol. The

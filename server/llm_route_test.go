@@ -107,7 +107,7 @@ func TestAgentLLMRouteStatic(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	suffix := time.Now().UnixNano()
@@ -248,7 +248,7 @@ func TestAgentLLMRouteHistoryAndErrors(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	suffix := time.Now().UnixNano()
@@ -351,7 +351,7 @@ func TestAgentLLMRouteLastUsed(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	ag, err := pg.GetAgentByKey("worker")

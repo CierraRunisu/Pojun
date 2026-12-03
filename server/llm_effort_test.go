@@ -24,7 +24,7 @@ func TestSideProviderUsesEffectiveEffort(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	suffix := time.Now().UnixNano()
@@ -79,7 +79,7 @@ func TestResolveEffortPrecedence(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	suffix := time.Now().UnixNano()
@@ -162,7 +162,7 @@ func TestProviderEffortIsPerAgent(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	suffix := time.Now().UnixNano()
@@ -224,7 +224,7 @@ func TestAgentEffortOverrideAPI(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	suffix := time.Now().UnixNano()
@@ -345,7 +345,7 @@ func TestAgentProfileWithoutOverrideMatchesProfile(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	suffix := time.Now().UnixNano()
@@ -412,7 +412,7 @@ func TestFailoverTargetResolvesItsOwnEffort(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	suffix := time.Now().UnixNano()

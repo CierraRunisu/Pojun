@@ -131,6 +131,13 @@ type Engine struct {
 	runtimeMu sync.Mutex
 	runtimes  map[string]*taskRuntime
 
+	// stopped rejects new task loops once StopAll begins; StopAll then cancels and
+	// joins every runtime so no engine goroutine survives a Server.Shutdown call.
+	stopped atomic.Bool
+	// bg tracks engine-owned goroutines that are not task-scoped (the autopilot
+	// watchdog); StopAll waits for them after the caller cancels the engine ctx.
+	bg sync.WaitGroup
+
 	// per-task execution context: each planner.Plan / worker.Execute runs under it,
 	// so pausing can CANCEL an in-flight run (not just skip the next one). Recreated
 	// on resume since cancelling is one-shot. Every cancellation carries a named
@@ -290,9 +297,13 @@ func (e *Engine) IsDeleting(taskID string) bool {
 
 // registerTaskRoutines reserves count goroutines in the task runtime. Callers
 // hold deleteMu for reading so StopTask cannot race WaitGroup.Add with Wait.
+// It returns nil after StopAll: the caller must then abandon the start.
 func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, count int) *taskRuntime {
 	e.runtimeMu.Lock()
 	defer e.runtimeMu.Unlock()
+	if e.stopped.Load() {
+		return nil
+	}
 	rt := e.runtimes[taskID]
 	if rt == nil {
 		ctx, cancel := context.WithCancel(parent)
@@ -966,6 +977,9 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if e.stopped.Load() {
+		return
+	}
 	workers := e.m.Workers()
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
@@ -979,6 +993,10 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 	rt := e.registerTaskRoutines(ctx, t.ID, 1+workers)
 	e.deleteMu.RUnlock()
+	if rt == nil {
+		e.started.Delete(t.ID)
+		return
+	}
 	// created→running：任务真正开跑后状态列必须与事实一致（此前 bootstrap 准入不写
 	// running，线上任务跑了数小时 DB 里仍是 created）。仅 created 时写，避免覆盖
 	// paused/done 等状态。
@@ -994,7 +1012,11 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 	// 自主推进看门狗：全进程一个，跟随引擎 ctx 退出（每 60s 扫一次）。
 	startAutopilotLoopOnce.Do(func() {
-		go e.startAutopilotLoop(ctx)
+		e.bg.Add(1)
+		go func() {
+			defer e.bg.Done()
+			e.startAutopilotLoop(ctx)
+		}()
 	})
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
@@ -1015,6 +1037,31 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 
 // startAutopilotLoopOnce 保证全进程只有一个看门狗协程（首个任务 Run 时启动）。
 var startAutopilotLoopOnce sync.Once
+
+// StopAll stops every task-scoped loop and waits for it to return, and rejects
+// any later Run. The parent context handed to Run must be canceled first —
+// Server.Shutdown does — because the autopilot watchdog selects on it.
+//
+// Callers use this before removing the data directory: planner/worker loops
+// write activity and evidence under it, so joining them is what makes shutdown
+// race-free.
+func (e *Engine) StopAll() {
+	if e == nil {
+		return
+	}
+	e.stopped.Store(true)
+	e.runtimeMu.Lock()
+	rts := make([]*taskRuntime, 0, len(e.runtimes))
+	for _, rt := range e.runtimes {
+		rt.cancel()
+		rts = append(rts, rt)
+	}
+	e.runtimeMu.Unlock()
+	for _, rt := range rts {
+		rt.wg.Wait()
+	}
+	e.bg.Wait()
+}
 
 // plannerRoundTimeout 是**一轮规划**自身的墙钟上限（与任务 deadline 无关）。
 //

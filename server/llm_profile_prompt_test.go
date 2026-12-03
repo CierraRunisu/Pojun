@@ -76,7 +76,7 @@ func TestProfilePromptChatResolution(t *testing.T) {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	t.Cleanup(func() { m.Close() })
-	s := New(context.Background(), m, "../skills", t.TempDir(), t.TempDir())
+	s := newTestServer(t, context.Background(), m, "../skills", t.TempDir(), t.TempDir())
 	t.Cleanup(func() { s.Close() })
 
 	name := "prompt-chat-" + time.Now().Format("150405.000000")
@@ -112,7 +112,7 @@ func TestAgentPromptChainHandler(t *testing.T) {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	t.Cleanup(func() { m.Close() })
-	s := New(context.Background(), m, "../skills", t.TempDir(), t.TempDir())
+	s := newTestServer(t, context.Background(), m, "../skills", t.TempDir(), t.TempDir())
 	t.Cleanup(func() { s.Close() })
 
 	name := "prompt-chain-" + time.Now().Format("150405.000000")
@@ -226,7 +226,7 @@ func TestAgentPromptChainInactiveProfileExposesText(t *testing.T) {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	t.Cleanup(func() { m.Close() })
-	s := New(context.Background(), m, "../skills", t.TempDir(), t.TempDir())
+	s := newTestServer(t, context.Background(), m, "../skills", t.TempDir(), t.TempDir())
 	t.Cleanup(func() { s.Close() })
 
 	prev, _ := s.m.pg.ActiveProfile()
@@ -342,7 +342,7 @@ func TestProfilePromptForTaskRole(t *testing.T) {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	t.Cleanup(func() { m.Close() })
-	s := New(context.Background(), m, "../skills", t.TempDir(), t.TempDir())
+	s := newTestServer(t, context.Background(), m, "../skills", t.TempDir(), t.TempDir())
 	t.Cleanup(func() { s.Close() })
 
 	prev, _ := s.m.pg.ActiveProfile()
@@ -430,7 +430,7 @@ func TestSaveProfilePromptThreeState(t *testing.T) {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	t.Cleanup(func() { m.Close() })
-	s := New(context.Background(), m, "../skills", t.TempDir(), t.TempDir())
+	s := newTestServer(t, context.Background(), m, "../skills", t.TempDir(), t.TempDir())
 	t.Cleanup(func() { s.Close() })
 
 	name := "prompt-save-" + time.Now().Format("150405.000000")

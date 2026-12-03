@@ -27,7 +27,12 @@ func (s *Server) recoverEmptyFindingReports() {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
-	time.Sleep(45 * time.Second) // 等引擎恢复任务、调度器就绪，别和启动抢资源
+	// 等引擎恢复任务、调度器就绪，别和启动抢资源；Shutdown 取消 ctx 时立刻退出。
+	select {
+	case <-s.ctx.Done():
+		return
+	case <-time.After(45 * time.Second):
+	}
 	for {
 		s.recoverEmptyReportsOnce()
 		select {

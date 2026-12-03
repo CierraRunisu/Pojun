@@ -25,16 +25,45 @@ const (
 )
 
 // ensurePreviewWorker 懒启动单 worker。LibreOffice 转换并发会抢 profile 锁，
-// 所以整个进程只跑一个转换（队列串行），慢但稳定。
+// 所以整个进程只跑一个转换（队列串行），慢但稳定。worker 由 Shutdown 停掉并
+// 等待退出——它会把预览图写进数据目录，不能在目录删除后还活着。
 func (s *Server) ensurePreviewWorker() {
+	// previewMu serializes the lazy start with stopPreviewWorker: either the
+	// worker exists before the stop closes previewStop, or the stop is observed
+	// here and no worker is created.
+	s.previewMu.Lock()
+	defer s.previewMu.Unlock()
 	s.previewOnce.Do(func() {
+		if s.previewStopped.Load() {
+			return
+		}
 		s.previewQ = make(chan int64, previewQueueCapacity)
+		s.previewStop = make(chan struct{})
+		s.previewWG.Add(1)
 		go func() {
-			for id := range s.previewQ {
-				s.generateArtifactPreview(id)
+			defer s.previewWG.Done()
+			for {
+				select {
+				case <-s.previewStop:
+					return
+				case id := <-s.previewQ:
+					s.generateArtifactPreview(id)
+				}
 			}
 		}()
 	})
+}
+
+// stopPreviewWorker closes the queue and waits for the conversion worker to
+// exit. Shutdown calls it after cancelling the server context.
+func (s *Server) stopPreviewWorker() {
+	s.previewMu.Lock()
+	s.previewStopped.Store(true)
+	if s.previewStop != nil {
+		close(s.previewStop) // stopOnce in Shutdown guards a single close
+	}
+	s.previewMu.Unlock()
+	s.previewWG.Wait()
 }
 
 // enqueueArtifactPreview 把文档附件排进预览队列。force=true 用于手动重试，
@@ -73,6 +102,7 @@ func (s *Server) enqueueArtifactPreview(a *db.TaskArtifact, force bool) {
 		}()
 		select {
 		case s.previewQ <- a.ID:
+		case <-s.previewStop:
 		case <-time.After(5 * time.Second):
 			_ = pg.SetTaskArtifactPreview(a.ID, "failed", 0, "预览队列繁忙，请稍后手动重试")
 		}

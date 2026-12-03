@@ -16,7 +16,7 @@ func TestSkillIndexBlockCoversBindings(t *testing.T) {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	defer m.Close()
-	s := New(context.Background(), m, "../skills", t.TempDir(), t.TempDir())
+	s := newTestServer(t, context.Background(), m, "../skills", t.TempDir(), t.TempDir())
 	defer s.Close()
 
 	worker, err := s.m.pg.GetAgentByKey("worker")

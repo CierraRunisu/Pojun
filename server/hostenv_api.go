@@ -474,7 +474,7 @@ func (s *Server) hostdInfo(ctx context.Context) (hostdInfo, bool) {
 // 主程序每次自我升级后重启，这里发现版本落后就通知助手自我换装；助手会自己从
 // 官方 Release 下载并按 SHA256SUMS 校验，主程序能影响的只有"装哪个已发布版本"。
 func (s *Server) StartHostdReconcile() {
-	go func() {
+	s.goBackground(func() {
 		// 等主服务与助手都稳定下来，别和启动抢资源。
 		select {
 		case <-s.ctx.Done():
@@ -493,7 +493,7 @@ func (s *Server) StartHostdReconcile() {
 			}
 		}
 		log.Printf("[hostd] 版本对齐放弃重试（助手始终不可达）")
-	}()
+	})
 }
 
 // reconcileHostdOnce 做一次版本对齐。返回 true 表示无需再重试。

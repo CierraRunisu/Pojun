@@ -19,7 +19,7 @@ func TestPayloadLabBuildScanAndDownload(t *testing.T) {
 	}
 	defer m.Close()
 	td := tempDir(t)
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	taskID := createC2TestTask(t, s)
 	tok, _ := signJWT(s.currentJWTKey())
 	do := func(method, path string, body any) (int, map[string]any, string) {
@@ -92,7 +92,7 @@ func TestPayloadLabDownloadPathTraversalRejected(t *testing.T) {
 	}
 	defer m.Close()
 	td := tempDir(t)
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	createC2TestTask(t, s)
 	tok, _ := signJWT(s.currentJWTKey())
 

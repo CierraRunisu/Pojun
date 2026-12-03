@@ -52,6 +52,14 @@ type Server struct {
 	m      *Manager
 	engine *Engine
 	ctx    context.Context
+	// cancel stops the server-owned context derived from the ctx passed to New.
+	// Shutdown uses it to quiesce every loop New started.
+	cancel context.CancelFunc
+	// bg tracks long-lived goroutines started by New. Shutdown joins them before
+	// returning, so no server goroutine is still writing under the data dir when
+	// tests remove their temp directories.
+	bg       sync.WaitGroup
+	stopOnce sync.Once
 
 	skillDir string       // root directory for skill subdirectories
 	keyDir   string       // directory holding jwt.key (next to the executable)
@@ -67,10 +75,13 @@ type Server struct {
 
 	// 文档预览（v0.4.21）：Office/PDF 取样转图片，单 worker 串行（LibreOffice
 	// 的 UserInstallation 不能并发），queue 只放 artifact id。
-	previewOnce sync.Once
-	previewQ    chan int64
-	previewMu   sync.Mutex
-	previewIDs  map[int64]bool
+	previewOnce    sync.Once
+	previewQ       chan int64
+	previewStop    chan struct{}
+	previewStopped atomic.Bool
+	previewWG      sync.WaitGroup
+	previewMu      sync.Mutex
+	previewIDs     map[int64]bool
 
 	// lm is the process-wide callback listener. It is initialized lazily so an
 	// installation that never needs a callback opens no extra socket or goroutine.
@@ -218,12 +229,15 @@ type triggeredRun struct {
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string) *Server {
+	// Server owns a cancelable child of the caller's context so Shutdown can stop
+	// every loop New starts even when the caller passed context.Background().
+	ctx, cancel := context.WithCancel(ctx)
 	telemetry.Init(ctx) // OTLP 仅在显式 OTEL_TRACES_EXPORTER=otlp/endpoint 时启用
 	key, err := loadOrCreateJWTKey(keyDir, dataDir)
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, keyDir: keyDir, dataDir: dataDir, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, cancel: cancel, skillDir: skillDir, keyDir: keyDir, dataDir: dataDir, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[chatAgentKey]*agent.ChatAgent{},
@@ -253,7 +267,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			agent.SetNativeC2Store(s)
 			agent.SetPayloadLabStore(s)
 			// 恢复上次运行中的监听器（error 状态也重试），并启动心跳过期巡检。
-			go s.c2native.ResumeRunning(s.ctx)
+			s.goBackground(func() { s.c2native.ResumeRunning(s.ctx) })
 		}
 	}
 	agent.SetConnectBackResolver(func(port int) agent.ConnectBack {
@@ -347,12 +361,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 		}
 		// 存量行（v2 之前导入/同步）search_text 为空时在检索里不可见；异步回填。
-		go func() {
+		s.goBackground(func() {
 			n, err := m.pg.KB().BackfillDerived(s.ctx)
 			if err != nil {
 				log.Printf("[kb] search_text 回填中断（已完成 %d 条）：%v", n, err)
 			}
-		}()
+		})
 		domainReg := buildDomainReg(s, m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
@@ -360,21 +374,21 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
-		go s.evidenceStore().RunGC(s.ctx)
-		go s.recoverPendingPreviews()     // 文档预览：恢复上次未完成的队列（v0.4.23）
-		go s.recoverEmptyFindingReports() // 空报告巡检：重启/崩溃后补写被中断的报告（v0.4.63）
-		s.seedPythonInterpreter()         // 自定义脚本工具:开机检测 python 解释器入库(仅空时)
-		go newScheduler(s).Run(s.ctx)     // P3 触发器调度(定时/finding/目标事件),仅自定义 agent
+		s.goBackground(func() { s.evidenceStore().RunGC(s.ctx) })
+		s.goBackground(s.recoverPendingPreviews)              // 文档预览：恢复上次未完成的队列（v0.4.23）
+		s.goBackground(s.recoverEmptyFindingReports)          // 空报告巡检：重启/崩溃后补写被中断的报告（v0.4.63）
+		s.seedPythonInterpreter()                             // 自定义脚本工具:开机检测 python 解释器入库(仅空时)
+		s.goBackground(func() { newScheduler(s).Run(s.ctx) }) // P3 触发器调度(定时/finding/目标事件),仅自定义 agent
 		// 漏洞 IM 推送投递引擎。与 Scheduler 并列但独立：推送的实时性要求(3s)
 		// 与触发器的业务节奏不同，且两者失败互不牵连——推送卡住不该影响 agent 触发。
-		go newNotifier(s).Run(s.ctx)
+		s.goBackground(func() { newNotifier(s).Run(s.ctx) })
 		s.startCleanupWorker(s.ctx)
 		s.startTrafficRetentionWorker()
-		s.startVisionProbeBackfill() // 视觉探测缓存：启动 20s 后为存量配置补测一次
-		go s.llmQuotaLoop()          // LLM 额度卡片：按到期配置定时查询（只读展示）
+		s.startVisionProbeBackfill()   // 视觉探测缓存：启动 20s 后为存量配置补测一次
+		s.goBackground(s.llmQuotaLoop) // LLM 额度卡片：按到期配置定时查询（只读展示）
 		// Verify every enabled MCP at startup (connection + tools/list), recording
 		// last_ok/last_error/latency for the UI. Async so it never blocks startup.
-		go s.checkMCPHealthOnStartup()
+		s.goBackground(s.checkMCPHealthOnStartup)
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
 	}
 	// precedence: persisted DB config > env.
@@ -398,15 +412,51 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.applyResourcePlan()
 	s.restoreTaskRuntimes()
 	s.startPeakValleyScheduler(ctx)
-	go s.reconcileConcurrency()
+	s.goBackground(s.reconcileConcurrency)
 	s.startTaskArchiveWorker()
 	// 让特权安装助手跟上主程序版本：它装在 root 拥有的 /usr/local/bin，
 	// 主服务写不进去，只能由它自己换装——这里只负责发现版本不一致并通知。
 	s.StartHostdReconcile()
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
 	// 每小时重算一次，跟上扩容/容器限额调整；只重算计划，不写系统配置。
-	go s.resourceLoop(ctx)
+	s.goBackground(func() { s.resourceLoop(ctx) })
 	return s
+}
+
+// goBackground starts a Server-owned background goroutine tracked by Shutdown.
+// Every long-lived loop New starts must go through it (directly or via a helper
+// below) so Shutdown can join the loop before the caller removes its data dirs.
+func (s *Server) goBackground(fn func()) {
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		fn()
+	}()
+}
+
+// Shutdown stops every background loop started by New and waits for it to
+// return. It is idempotent and safe to call after Close.
+//
+// Tests must call it (t.Cleanup is the natural place) before t.TempDir's
+// RemoveAll cleanup runs: without a joined stop, background loops keep writing
+// under the server data dir and race the removal ("TempDir RemoveAll cleanup:
+// directory not empty"). A graceful production exit may call it too.
+func (s *Server) Shutdown() {
+	if s == nil {
+		return
+	}
+	s.stopOnce.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if s.engine != nil {
+			s.engine.StopAll()
+		}
+		s.archiveWG.Wait()
+		s.stopPreviewWorker()
+		s.bg.Wait()
+		s.Close()
+	})
 }
 
 // Close releases process-scoped resources owned by Server. It is safe to call
@@ -992,7 +1042,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
 	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // 约束管理:删除约束
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
-	mux.HandleFunc("POST /api/tasks/{id}/restart", s.restartTask)    // 超时任务重启（issue #110：timeout → running 续跑）
+	mux.HandleFunc("POST /api/tasks/{id}/restart", s.restartTask)     // 超时任务重启（issue #110：timeout → running 续跑）
 	mux.HandleFunc("POST /api/tasks/{id}/autopilot", s.taskAutopilot) // 一键自主推进（开关 + 可选恢复）
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)

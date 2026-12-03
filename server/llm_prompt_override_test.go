@@ -118,7 +118,7 @@ func TestAgentPromptOverrideResolution(t *testing.T) {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	t.Cleanup(func() { m.Close() })
-	s := New(context.Background(), m, "../skills", t.TempDir(), t.TempDir())
+	s := newTestServer(t, context.Background(), m, "../skills", t.TempDir(), t.TempDir())
 	t.Cleanup(func() { s.Close() })
 	pg := m.pg
 
@@ -206,7 +206,7 @@ func TestAgentPromptOverrideChainProjection(t *testing.T) {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	t.Cleanup(func() { m.Close() })
-	s := New(context.Background(), m, "../skills", t.TempDir(), t.TempDir())
+	s := newTestServer(t, context.Background(), m, "../skills", t.TempDir(), t.TempDir())
 	t.Cleanup(func() { s.Close() })
 	pg := m.pg
 
@@ -295,7 +295,7 @@ func TestAgentPromptOverrideAPI(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	id, err := pg.SaveProfile(&db.LLMProfile{

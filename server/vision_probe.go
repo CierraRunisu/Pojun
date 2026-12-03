@@ -230,7 +230,7 @@ func (s *Server) startVisionProbeBackfill() {
 	if s == nil || s.m == nil || s.m.pg == nil || !visionAutoprobeEnabled() {
 		return
 	}
-	go func() {
+	s.goBackground(func() {
 		t := time.NewTimer(visionProbeBackfillDelay)
 		defer t.Stop()
 		select {
@@ -272,7 +272,7 @@ func (s *Server) startVisionProbeBackfill() {
 			case <-time.After(visionProbeBackfillGap):
 			}
 		}
-	}()
+	})
 }
 
 // probeVisionConfig sends one solid-red PNG and asks for its colour. It forces

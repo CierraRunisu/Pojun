@@ -97,7 +97,7 @@ func TestAgentPromptChainMatchesRuntimeAssembly(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 
@@ -183,7 +183,7 @@ func TestProfilePromptSourceBoundaries(t *testing.T) {
 	}
 	defer m.Close()
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, context.Background(), m, td, td, td)
 	pg := m.pg
 
 	mkProfile := func(name string) int64 {

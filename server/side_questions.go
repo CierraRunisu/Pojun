@@ -74,7 +74,7 @@ func (s *Server) initSideQuestions() {
 		s.side.seen[key] = [2]int64{snap.RunID, snap.Version}
 		s.side.pending[key] = snap
 	})
-	go func() {
+	s.goBackground(func() {
 		defer close(s.side.done)
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
@@ -87,7 +87,7 @@ func (s *Server) initSideQuestions() {
 				return
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) flushSideSnapshots() {

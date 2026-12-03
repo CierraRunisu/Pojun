@@ -121,7 +121,7 @@ func (s *Server) startPeakValleyScheduler(ctx context.Context) {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return
 	}
-	go func() {
+	s.goBackground(func() {
 		ticker := time.NewTicker(peakValleyTickInterval)
 		defer ticker.Stop()
 		for {
@@ -132,11 +132,15 @@ func (s *Server) startPeakValleyScheduler(ctx context.Context) {
 				s.peakValleyTick()
 			}
 		}
-	}()
-	go func() {
-		time.Sleep(10 * time.Second)
+	})
+	s.goBackground(func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
 		s.peakValleyTick()
-	}()
+	})
 }
 
 // peakValleyTick runs one scheduling pass.

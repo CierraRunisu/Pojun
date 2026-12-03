@@ -69,7 +69,7 @@ func (s *Server) startCleanupWorker(ctx context.Context) {
 	}
 	s.recoverTaskFileStaging()
 	s.pinEvidenceTraffic(ctx)
-	go func() {
+	s.goBackground(func() {
 		ticker := time.NewTicker(cleanupPollInterval)
 		defer ticker.Stop()
 		for {
@@ -85,7 +85,7 @@ func (s *Server) startCleanupWorker(ctx context.Context) {
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 }
 
 // pinEvidenceTraffic backfills evidence pins from PostgreSQL. Evidence-only
