@@ -7,7 +7,7 @@ export const hostenvStatus: HostenvStatus = {
   installer: {
     available: true,
     reason: "",
-    version: "0.4.127",
+    version: "0.4.128",
     socket: "/run/pojun-hostd.sock",
     proxy: "",
     sources: { apt: "tuna", pypi: "tuna" },
