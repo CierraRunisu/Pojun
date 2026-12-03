@@ -27,6 +27,7 @@ import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
+import { findingBackTarget } from "@/lib/finding-navigation";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingRegressionResponse, FindingStatus, Severity, TaskArtifact } from "@/lib/types";
 
@@ -142,6 +143,8 @@ function FindingDetailInner() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const contextTaskId = searchParams.get("context_task") ?? "";
+  const contextTab = searchParams.get("context_tab") ?? "";
+  const backTarget = findingBackTarget(contextTaskId, contextTab);
   const [exporting, setExporting] = React.useState(false);
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
@@ -202,8 +205,8 @@ function FindingDetailInner() {
         <p className="text-muted-foreground">{loaded ? `未找到发现 ${id}` : "加载中…"}</p>
         {loaded && (
           <Button asChild variant="outline">
-            <Link href="/function/findings">
-              <ArrowLeftIcon /> 返回发现列表
+            <Link href={backTarget.href}>
+              <ArrowLeftIcon /> {backTarget.label}
             </Link>
           </Button>
         )}
@@ -220,7 +223,7 @@ function FindingDetailInner() {
         <div className="flex flex-wrap items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href="/function/findings">
+            <Link href={backTarget.href} title={backTarget.label} aria-label={backTarget.label}>
               <ArrowLeftIcon />
             </Link>
           </Button>
