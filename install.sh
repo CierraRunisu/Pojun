@@ -858,7 +858,11 @@ warn_legacy_exposure(){
         # 有 -addr 时也要判断地址本身，不能只看到关键字就算「已收敛」。
         local paddr
         paddr="$(plist_addr_value "$plist")"
-        if [ -z "$paddr" ] || ! addr_is_loopback "$paddr"; then legacy=1; fi
+        if [ -z "$paddr" ]; then
+          legacy=1; LEGACY_LISTEN_ADDR=":8787"  # 旧 plist 无 -addr = 默认 :8787
+        elif ! addr_is_loopback "$paddr"; then
+          legacy=1; LEGACY_LISTEN_ADDR="$paddr"
+        fi
       else
         local unit="/etc/systemd/system/${SERVICE}.service"
         [ -f "$unit" ] || return 0
@@ -866,7 +870,11 @@ warn_legacy_exposure(){
         # 是跨机可达，漏检会让升级后静默失联。
         local uaddr
         uaddr="$(unit_addr_value "$unit")"
-        if [ -z "$uaddr" ] || ! addr_is_loopback "$uaddr"; then legacy=1; fi
+        if [ -z "$uaddr" ]; then
+          legacy=1; LEGACY_LISTEN_ADDR=":8787"  # 旧 unit 无 -addr = 默认 :8787
+        elif ! addr_is_loopback "$uaddr"; then
+          legacy=1; LEGACY_LISTEN_ADDR="$uaddr"
+        fi
       fi
       ;;
     docker)
@@ -882,6 +890,16 @@ warn_legacy_exposure(){
       ;;
   esac
   [ "$legacy" = "1" ] || return 0
+  # 升级不改访问路径（#130 实测教训：操作者从局域网访问 Kali 控制台，升级后
+  # 静默收回 loopback = 控制台失联）。既有非 loopback 监听在未显式指定
+  # --listen 时**原样保留**；全新安装仍默认 127.0.0.1（安全收口不变）。
+  if [ "${LISTEN_EXPLICIT:-0}" != "1" ] && [ -n "${LEGACY_LISTEN_ADDR:-}" ]; then
+    LISTEN_ADDR="$LEGACY_LISTEN_ADDR"
+    normalize_listen  # 重新推导 PROBE_HOST/PUBLISH_HOST/规范形式
+    warn "保留既有监听地址 ${LISTEN_ADDR}（升级不改变访问路径）。"
+    warn "如需收紧到仅本机：重跑时加 --listen=127.0.0.1:${LISTEN_PORT}，或改用反向代理（推荐）。"
+    return 0
+  fi
   warn "检测到既有安装监听所有接口（旧 unit/plist/compose）。"
   warn "本次会重写配置并重启服务，控制台将收回 127.0.0.1:${LISTEN_PORT}（仅本机）。"
   warn "如需保留局域网/公网直连：重跑时加 --listen=0.0.0.0:${LISTEN_PORT}，或改用反向代理（推荐）。"
