@@ -37,6 +37,7 @@ import (
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/chu0119/pojun/opsec"
 	"github.com/chu0119/pojun/resource"
 )
 
@@ -235,10 +236,13 @@ func (t *ToolSet) jobStart() actool.CoreTool {
 			cmd.SysProcAttr = jobSysProcAttr()
 			// 后台作业与前台 Bash 必须同一出口：继承任务出口代理并覆盖父进程里
 			// 可能残留的代理变量（否则长扫描从真实 IP 直连、MITM 也无流量）。
-			env := mergeProxyEnv(os.Environ(), t.egressProxy, t.egressCA)
+			// 凭据剥离（ScrubCredentials）+ 身份环境（CURL_HOME/SQLMAP_AGENT）兜底，
+			// 用户自定义 env 不得覆盖身份键。
+			env := mergeProxyEnv(opsec.ScrubCredentials(os.Environ()), t.egressProxy, t.egressCA)
+			env = append(env, opsec.IdentityChildEnv()...)
 			for _, kv := range strings.Split(a.Env, "&") {
 				k, v, ok := strings.Cut(kv, "=")
-				if ok && strings.TrimSpace(k) != "" {
+				if ok && strings.TrimSpace(k) != "" && !opsec.IsIdentityEnvKey(k) {
 					env = append(env, strings.TrimSpace(k)+"="+v)
 				}
 			}

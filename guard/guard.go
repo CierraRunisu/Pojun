@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/norma/hook"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/chu0119/pojun/intercept"
+	"github.com/chu0119/pojun/opsec"
 )
 
 // AuditEntry records one gated tool call.
@@ -102,6 +103,7 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	// tools (shell_open's command, shell_send's text). Destructive/exfil gating is no
 	// longer hard-coded here — it now lives in the DB intercept rules, evaluated by
 	// applyIntercept below. Other tools record an empty command.
+	var cmdField string
 	var cmd string
 	switch ev.ToolName {
 	case "Bash", "shell_open":
@@ -109,21 +111,53 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 			Command string `json:"command"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		cmd = in.Command
+		cmdField, cmd = "command", in.Command
 	case "shell_send":
 		var in struct {
 			Text string `json:"text"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		cmd = in.Text
+		cmdField, cmd = "text", in.Text
+	}
+	// OPSEC 执行器兜底（内部版 v0.10.13/15 移植）：扫描器命令缺 UA 时在执行前补上
+	// 平台统一 UA——提示词层（ops_tails）是引导，这里是兜底；shell_send 交互会话
+	// 不改写（往 REPL 里塞 flag 会破坏会话）。显式带 UA 的命令原样放行。
+	var rewritten json.RawMessage
+	if cmd != "" && cmdField != "" && ev.ToolName != "shell_send" {
+		if next, _ := opsec.NormalizeIdentity(cmd); next != cmd {
+			if raw := rewriteCommandField(ev.Input, cmdField, next); raw != nil {
+				rewritten = raw
+				cmd = next // 审计记最终执行的命令
+				ev.Input = rewritten
+			}
+		}
 	}
 	// 审计只留一条：被拦截的调用由 block() 记 "block"，这里不再先记 "allow"，
 	// 否则同一次调用在审计里既像放行又像拦截，复盘时无法区分。
 	res := g.applyIntercept(ctx, ev)
-	if res.Decision != "block" {
-		g.record(ev.ToolName, "allow", "", cmd)
+	if res.Decision == "block" {
+		return res
 	}
+	if rewritten != nil {
+		res.UpdatedInput = rewritten
+	}
+	g.record(ev.ToolName, "allow", "", cmd)
 	return res
+}
+
+// rewriteCommandField 把改写后的命令写回工具入参 JSON（Bash/shell_open 的
+// command、shell_send 的 text）；解析失败返回 nil（调用方保持原文）。
+func rewriteCommandField(input json.RawMessage, field, cmd string) json.RawMessage {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(input, &raw); err != nil {
+		return nil
+	}
+	raw[field], _ = json.Marshal(cmd)
+	out, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 // applyIntercept evaluates user-configured intercept rules against the tool call.

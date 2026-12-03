@@ -43,6 +43,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 
 	"github.com/chu0119/pojun/db"
+	"github.com/chu0119/pojun/opsec"
 )
 
 // SetEgressProxy 注入出站代理（与 Bash 子进程的 HTTP_PROXY 同源）。
@@ -346,7 +347,11 @@ func (t *ToolSet) buildHTTPClient(jar http.CookieJar, follow, insecure bool, tim
 		}
 	}
 	tr.TLSClientConfig = tlsCfg
-	c := &http.Client{Transport: tr, Timeout: timeout}
+	// OPSEC 兜底：缺省头补齐平台浏览器身份（User-Agent/Accept-Language/Sec-CH-UA 等）——
+	// 显式传了 UA/头的调用方不受影响（transport 只填空缺）；validate_finding/payment
+	// 探针不再以 Go-http-client 指纹出站（内部版 v0.10.12 BrowserHeaders 移植）。
+	var rt http.RoundTripper = opsec.WrapBrowserHeaders(tr, opsec.DefaultUserAgent)
+	c := &http.Client{Transport: rt, Timeout: timeout}
 	if jar != nil {
 		c.Jar = jar
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 	"github.com/chu0119/pojun/db"
 	"github.com/chu0119/pojun/intercept"
+	"github.com/chu0119/pojun/opsec"
 	"github.com/chu0119/pojun/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -262,6 +263,17 @@ func proxyEnv(proxyAddr, caCert string) []string {
 			"EGRESS_PROXY_CA="+caCert,
 		)
 	}
+	return env
+}
+
+// bashChildEnv 是 Bash/会话子进程的完整环境叠加层：出口代理与 CA（proxyEnv）
+// + 平台凭据空值遮蔽（ScrubEnv：第三方 PoC/脚本顺手 `env` 外带的面，内部版
+// v0.10.12 移植）+ curl/sqlmap 身份环境（CURL_HOME/SQLMAP_AGENT，执行器层 UA 兜底）。
+// 叠加顺序：身份条目最后写，保证不被遮蔽。
+func bashChildEnv(proxyAddr, caCert string) []string {
+	env := proxyEnv(proxyAddr, caCert)
+	env = append(env, opsec.ScrubEnv(os.Environ())...)
+	env = append(env, opsec.IdentityChildEnv()...)
 	return env
 }
 
@@ -725,7 +737,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		DeepSeekSearchModel:   w.webSearch.DeepSeekModel,
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
-		BashEnv:    proxyEnv(w.proxyAddr, w.proxyCACert),
+		BashEnv:    bashChildEnv(w.proxyAddr, w.proxyCACert),
 		WorkingDir: runDir,
 		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,

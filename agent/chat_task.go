@@ -92,7 +92,7 @@ func (c *ChatAgent) ChatInTask(ctx context.Context, agentKey string, spec TaskCh
 		// 等价于执行面）。
 		EnableWebFetch:  false,
 		EnableWebSearch: false,
-		BashEnv:         proxyEnv(c.proxyAddr, c.proxyCACert),
+		BashEnv:         bashChildEnv(c.proxyAddr, c.proxyCACert),
 		WorkingDir:      spec.WorkDir,
 		MaxTurns:        maxTurns,
 		MaxDuration:     maxDuration,

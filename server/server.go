@@ -34,6 +34,7 @@ import (
 	"github.com/chu0119/pojun/llmpool"
 	"github.com/chu0119/pojun/llmpresets"
 	"github.com/chu0119/pojun/llmrec"
+	"github.com/chu0119/pojun/opsec"
 	"github.com/chu0119/pojun/report"
 	"github.com/chu0119/pojun/telemetry"
 	"github.com/chu0119/pojun/tlsmgr"
@@ -250,6 +251,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// 证书管理器必须早于路由注册：设置页与监听都依赖它。失败只记录，不阻塞启动。
 	s.initTLS()
 	llmpresets.InitCache(dataDir) // 厂商模型元数据缓存（7 天 TTL，失败静默用内嵌快照）
+	// OPSEC 身份环境目录（.curlrc/_curlrc，CURL_HOME 兜底）：失败只记日志，
+	// 身份注入的其余两层（guard 命令改写/HTTP transport）不依赖它。
+	if err := opsec.EnsureIdentityHome(filepath.Join(dataDir, "identity")); err != nil {
+		log.Printf("[opsec] 身份环境目录初始化失败: %v", err)
+	}
 	s.listeners = listener.NewManager()
 	agent.SetListenerManager(s.listeners)
 	s.egress = egress.NewManager()

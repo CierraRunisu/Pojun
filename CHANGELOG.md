@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+### OPSEC 第二批：身份治理执行器层（内部版 v0.10.12–15 下放）
+
+- 新增 `opsec` 包：平台统一浏览器身份（UA 与 v0.4.126 提示词层模板同源）在
+  **执行器三层兜底**，模型忘带参数也不再裸奔：
+  - **命令改写**：guard PreToolUse 对 Bash/shell_open 的扫描器命令（nuclei/ffuf/
+    katana/arjun/sqlmap/nmap/gobuster/feroxbuster/dalfox）缺 UA 时注入平台统一 UA
+    ——命令位置识别（which/grep/pkill/rm 不改写；sudo/env/timeout/nohup 包装识别；
+    nmap 仅 -sC/-sV/--script 注入；dalfox 仅请求子命令注入；sqlmap 不加 --delay）；
+    显式带 UA 的命令原样放行，幂等。经 hook UpdatedInput 生效，拦截规则与审计都
+    看最终命令。`POJUN_IDENTITY_INJECT=off` 回滚。
+  - **curl/sqlmap 环境**：启动生成 `<data>/identity/.curlrc`（Windows 同写 `_curlrc`），
+    Bash/会话/job_start 子进程统一带 CURL_HOME + SQLMAP_AGENT；用户自定义 env
+    不得覆盖身份键。
+  - **原生 HTTP transport**：缺省头补齐浏览器身份（User-Agent/Accept-Language/
+    Sec-CH-UA 等，显式传参优先）——validate_finding/payment 探针不再以
+    Go-http-client 指纹出站。
+- **子进程凭据剥离**（内部版 v0.10.12 netegress 移植）：Bash/job_start 子进程
+  环境对显式键表（POJUN_PG_DSN/VAULT_KEY/JWT_KEY/PGPASSWORD/DATABASE_URL/
+  GITHUB_TOKEN/FOFA_KEY/各厂商 KEY）与 `_API_KEY/_TOKEN/_PASSWORD/_SECRET/_DSN`
+  后缀键做空值遮蔽/整键移除——第三方 PoC/脚本顺手 `env` 外带的面收掉；
+  代理/CA/路径类变量不受影响。`POJUN_CHILD_ENV_INHERIT_ALL=1` 回滚。
+- 守门测试：命令位置识别矩阵（12 例）/适用面守卫/幂等/off 开关/身份目录幂等/
+  凭据遮蔽值不外带/transport 显式 UA 保留/guard UpdatedInput 改写与审计，共 8 个。
+
 ## [0.4.127] - 2026-12-03
 
 ### 修复：扫描产出退化链（#129 / 内部版 v0.10.16 实测教训下放）

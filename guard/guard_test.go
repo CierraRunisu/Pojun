@@ -91,3 +91,49 @@ func TestAttributionSampleRing(t *testing.T) {
 }
 
 var _ = hook.PreToolUse
+
+// OPSEC 执行器兜底（内部版 v0.10.13/15 移植）：Bash 扫描器命令缺 UA 时经
+// UpdatedInput 改写补齐；shell_send 交互会话不改写；已有 UA 的命令原样放行。
+func TestPreToolUseIdentityRewrite(t *testing.T) {
+	g := New()
+	run := func(tool, field, cmd string) (bool, string, []byte) {
+		input, _ := json.Marshal(map[string]string{field: cmd})
+		return g.Hooks().PreToolUse(context.Background(), tool, input)
+	}
+	block, msg, updated := run("Bash", "command", "nuclei -u http://x -silent")
+	if block {
+		t.Fatalf("不应拦截: %s", msg)
+	}
+	if updated == nil {
+		t.Fatal("缺 UA 的 nuclei 命令应被改写（UpdatedInput）")
+	}
+	var out struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(updated, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.Command, "User-Agent") {
+		t.Fatalf("改写后应带平台 UA: %s", out.Command)
+	}
+	// 已带 UA：原样放行。
+	_, _, updated = run("Bash", "command", `nuclei -u http://x -H "User-Agent: foo"`)
+	if updated != nil {
+		t.Fatalf("已有 UA 不应改写: %s", updated)
+	}
+	// shell_send 交互会话不改写。
+	_, _, updated = run("shell_send", "text", "nuclei -u http://x")
+	if updated != nil {
+		t.Fatalf("shell_send 不应改写: %s", updated)
+	}
+	// 审计记录改写后的最终命令。
+	found := false
+	for _, a := range g.Audit() {
+		if strings.Contains(a.Command, "User-Agent") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("审计应记录改写后的命令")
+	}
+}
