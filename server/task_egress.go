@@ -29,11 +29,12 @@ import (
 
 // 出口类型枚举。与 Manager.ProxyAddr() 的分支一一对应。
 const (
-	egressKindRecordingProxy = "recording_proxy" // 流量捕获开：本地记录代理（MITM）
-	egressKindProxyPool      = "proxy_pool"      // 捕获关：注入代理池挑出的上游
-	egressKindGlobalProxy    = "global_proxy"    // 捕获关：注入全局出口代理
-	egressKindDirect         = "direct"          // 无代理：真实 IP 直连
-	egressKindStrictBlock    = "strict_block"    // 严格出口哨兵：请求必然失败，绝不回退直连
+	egressKindRecordingProxy   = "recording_proxy"   // 流量捕获开：本地记录代理（MITM）
+	egressKindProxyPool        = "proxy_pool"        // 捕获关：注入代理池挑出的上游
+	egressKindGlobalProxy      = "global_proxy"      // 捕获关：注入全局出口代理
+	egressKindTransparentProxy = "transparent_proxy" // 捕获关：注入透明代理转发的本地 SOCKS5（裸 socket 经 iptables 强截）
+	egressKindDirect           = "direct"            // 无代理：真实 IP 直连
+	egressKindStrictBlock      = "strict_block"      // 严格出口哨兵：请求必然失败，绝不回退直连
 )
 
 const taskEgressSchemaVersion = 1
@@ -155,6 +156,7 @@ type taskEgressInput struct {
 	PoolAvailable        int
 	PoolStrategy         string
 	GlobalProxy          string            // 持久化配置值（捕获关闭时 Agent 直接注入它）
+	TransparentProxy     string            // 透明代理转发开启且就绪时 Agent 注入的本地 SOCKS5 地址
 	MITMUpstream         string            // 捕获开启时 MITM 真正持有的上游（Traffic.UpstreamProxy）
 	Roles                map[string]string // role → 实际注入的代理原始值（仅在本函数栈内使用）
 }
@@ -211,6 +213,12 @@ func classifyEgressRoute(raw string, in taskEgressInput) TaskEgressRoute {
 	}
 	if raw == strictEgressBlockProxy {
 		return TaskEgressRoute{Kind: egressKindStrictBlock, TaskEgressEndpoint: TaskEgressEndpoint{ParseOK: true}}
+	}
+	// 透明代理转发开启（且捕获关闭）时 ProxyAddr 返回本地 SOCKS5 地址：与
+	// Manager.ProxyAddr 的透明分支保持一致，先于池/全局判定（否则会被误标成
+	// proxy_pool）。
+	if in.TransparentProxy != "" && raw == in.TransparentProxy {
+		return newEgressRoute(egressKindTransparentProxy, raw)
 	}
 	// 与 Manager.ProxyAddr（server/manager.go）的分支顺序保持一致：捕获关时
 	// 先池（traffic 可用且池里有未熔断条目），再严格哨兵/全局代理，最后直连。
@@ -400,6 +408,9 @@ func (s *Server) captureTaskEgress(workerProxy, workerCA, plannerProxy, plannerC
 		// 以 MITM 实际持有的上游为准：启动时被校验拒绝的全局代理从未存进
 		// traffic.upstream，读持久化配置会把「直连」误报成「全局代理」。
 		in.MITMUpstream = s.m.traffic.UpstreamProxy()
+	}
+	if s.m.transparent != nil && s.m.transparent.Running() {
+		in.TransparentProxy = s.m.transparent.Socks5URL()
 	}
 	snap := buildTaskEgressSnapshot(in)
 	return &snap

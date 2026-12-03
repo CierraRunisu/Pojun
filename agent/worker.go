@@ -239,19 +239,32 @@ func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 // GIT_SSL_CAINFO→git, NODE_EXTRA_CA_CERTS→node; NODE_USE_ENV_PROXY makes Node 24+
 // honor the proxy vars. ALL_PROXY is set too so a socks5 egress proxy (which curl
 // only reads from ALL_PROXY, not HTTP(S)_PROXY) works in the capture-off path.
+// socks5 出口（透明代理转发模式）时：HTTP(S)_PROXY 不写——curl 会把 socks 地址
+// 当 HTTP 代理用坏；ALL_PROXY 换成 socks5h:// 让 curl 把域名交给代理远端解析
+// （与本地 SOCKS5 服务器的 socks5h 语义一致，DNS 泄漏面归零）。
 // Empty proxyAddr → nil (direct, unchanged env).
 func proxyEnv(proxyAddr, caCert string) []string {
 	if proxyAddr == "" {
 		return nil
 	}
+	socks := strings.HasPrefix(strings.ToLower(proxyAddr), "socks5://") ||
+		strings.HasPrefix(strings.ToLower(proxyAddr), "socks5h://")
+	allProxy := proxyAddr
+	if socks && strings.HasPrefix(strings.ToLower(proxyAddr), "socks5://") {
+		allProxy = "socks5h://" + proxyAddr[len("socks5://"):]
+	}
 	env := []string{
-		"HTTP_PROXY=" + proxyAddr, "HTTPS_PROXY=" + proxyAddr,
-		"http_proxy=" + proxyAddr, "https_proxy=" + proxyAddr,
-		"ALL_PROXY=" + proxyAddr, "all_proxy=" + proxyAddr, // socks5 egress: curl reads only this
+		"ALL_PROXY=" + allProxy, "all_proxy=" + allProxy, // socks5 egress: curl reads only this
 		"NODE_USE_ENV_PROXY=1", // Node 24+: honor HTTP(S)_PROXY in built-in fetch/http
 		// EGRESS_PROXY 给脚本/工具显式传参用（sqlmap --proxy、ffuf -proxy、
 		// nuclei -proxy 等对 env 支持不稳的工具直接从环境变量取）。
 		"EGRESS_PROXY=" + proxyAddr,
+	}
+	if !socks {
+		env = append([]string{
+			"HTTP_PROXY=" + proxyAddr, "HTTPS_PROXY=" + proxyAddr,
+			"http_proxy=" + proxyAddr, "https_proxy=" + proxyAddr,
+		}, env...)
 	}
 	if caCert != "" {
 		env = append(env,

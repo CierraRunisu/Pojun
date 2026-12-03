@@ -27,5 +27,19 @@
     "listen_addr": "127.0.0.1:16515",
     "external_base": "",
     "zone": ""
+  },
+  "_comment_egress_transparent": "透明代理转发（出站身份隐藏核心）。开启后：① 本地 SOCKS5 服务器承接工具代理流量（socks5h 语义，域名全部远端解析）；② Linux 下 iptables REDIRECT 把裸 TCP（nmap 半连接等不认代理环境变量的 socket）强截进透明 TCP 监听，SO_ORIGINAL_DST 还原原始目标后经上游代理链拨出；③ 53/udp DNS 查询被 REDIRECT 进本地 DNS 转发器，经链用 TCP DNS 转发到远端解析。上游指向用户代理池入口：mihomo 本机 mixed-port（可填 \"mihomo\" 由平台解析当前端口）或外部 socks5。透明 TCP 与 iptables 仅 Linux：Windows/macOS 自动退化为 SOCKS5+DNS 模式（裸 socket 无法强制拦截）。开启失败时 fail-closed（目标请求失败，绝不回退直连）。自测方法见 docs/透明代理转发.md。",
+  "egress": {
+    "transparent": {
+      "enabled": false,
+      "listen_socks5": "127.0.0.1:1080",
+      "listen_tcp": "127.0.0.1:1081",
+      "listen_dns": "127.0.0.1:1053",
+      "upstream": "mihomo",
+      "remote_dns": "1.1.1.1:53",
+      "netns": "",
+      "apply_iptables": false,
+      "exclude_cidrs": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+    }
   }
 }

@@ -28,6 +28,26 @@ func TestProxyEnvIncludesExplicitProxy(t *testing.T) {
 	}
 }
 
+// socks5 出口（透明代理转发模式）：HTTP(S)_PROXY 不写（curl 会把 socks 地址
+// 当 HTTP 代理用坏），ALL_PROXY 换成 socks5h://（域名交给代理远端解析，与本地
+// SOCKS5 服务器的 socks5h 语义一致），EGRESS_PROXY 保留原始值给工具显式传参。
+func TestProxyEnvSocks5OnlyWritesALLProxy(t *testing.T) {
+	env := proxyEnv("socks5://127.0.0.1:1080", "")
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{
+		"ALL_PROXY=socks5h://127.0.0.1:1080",
+		"EGRESS_PROXY=socks5://127.0.0.1:1080",
+		"NODE_USE_ENV_PROXY=1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("proxyEnv(socks5) 缺少 %q\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "HTTP_PROXY=socks5") || strings.Contains(joined, "HTTPS_PROXY=") {
+		t.Errorf("socks5 出口不应写 HTTP(S)_PROXY：\n%s", joined)
+	}
+}
+
 func TestMergeProxyEnvOverridesParent(t *testing.T) {
 	base := []string{"PATH=/bin", "HTTP_PROXY=http://old:1", "https_proxy=http://old:1", "NO_PROXY=*"}
 	merged := mergeProxyEnv(base, "http://127.0.0.1:18080", "/tmp/ca.pem")

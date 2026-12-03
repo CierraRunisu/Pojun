@@ -21,6 +21,7 @@ import (
 	"github.com/chu0119/pojun/agent"
 	"github.com/chu0119/pojun/config"
 	pgdb "github.com/chu0119/pojun/db"
+	"github.com/chu0119/pojun/egress"
 	"github.com/chu0119/pojun/enrich"
 	"github.com/chu0119/pojun/guard"
 	"github.com/chu0119/pojun/intercept"
@@ -311,6 +312,7 @@ type Manager struct {
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
 	oast        *port_oast.OAST        // 带外回调监听器（config oast.enabled=false 时为 nil）
 	mihomo      *mihomo.Manager        // 本机 Clash.Meta 内核（订阅 YAML → mixed-port → 代理池入口）
+	transparent *egress.Transparent    // 透明代理转发：本地 SOCKS5 + iptables REDIRECT + DNS 远端解析（裸 socket 出站身份隐藏；config.json egress.transparent）
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	vulnintel   *vulnintel.Store       // public CVE/KEV intel store (agent search_vulns reads it)
@@ -802,6 +804,40 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		if tr != nil {
 			m.traffic = tr
 			m.startRecordingProxy(tr)
+		}
+	}
+	// 透明代理转发（出站身份隐藏核心，config.json egress.transparent）：
+	// 本地 SOCKS5 承接工具代理流量，Linux 下 iptables REDIRECT 把裸 socket
+	// （nmap 半连接）与 DNS 查询也强截进代理链。与流量捕获并存：捕获管 HTTP
+	// 类流量的录制，透明代理管裸 socket/DNS 的出口强制。启动失败 fail-closed
+	// （m.transparent 保留非 Running 句柄，ProxyAddr 返回哨兵让请求失败）。
+	tc := config.Load().Egress.Transparent
+	if tc.Enabled {
+		ec := egress.TransparentConfig{
+			Enabled:       true,
+			ListenSocks5:  tc.ListenSocks5,
+			ListenTCP:     tc.ListenTCP,
+			ListenDNS:     tc.ListenDNS,
+			Upstream:      tc.Upstream,
+			RemoteDNS:     tc.RemoteDNS,
+			NetNS:         tc.NetNS,
+			ApplyIPTables: tc.ApplyIPTables,
+			ExcludeCIDRs:  tc.ExcludeCIDRs,
+		}
+		if strings.EqualFold(strings.TrimSpace(ec.Upstream), "mihomo") {
+			// upstream=mihomo：动态取当前 mihomo mixed-port（重启内核换端口也跟随，
+			// 但仅启动时解析一次；mihomo 未运行则保持 fail-closed）。
+			st := mihomoMgr.Status()
+			if !st.Running || st.Port <= 0 {
+				log.Printf("[egress] 透明代理 upstream=mihomo 但 mihomo 未运行：请先启动 Clash 内核或改用外部 socks5；透明代理 fail-closed（目标请求失败，不直连）")
+				ec.Upstream = ""
+			} else {
+				ec.Upstream = fmt.Sprintf("socks5://127.0.0.1:%d", st.Port)
+			}
+		}
+		m.transparent = egress.NewTransparent(ec)
+		if err := m.transparent.Open(); err != nil {
+			log.Printf("[egress] 透明代理转发启动失败（fail-closed，绝不回退直连）: %v", err)
 		}
 	}
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
@@ -1349,6 +1385,15 @@ func (m *Manager) ProxyAddr() string {
 		}
 		return m.traffic.ProxyAddr()
 	}
+	// 透明代理转发开启（且捕获关闭）时：本地 SOCKS5 承接全部工具代理流量，
+	// Linux 下 iptables 同时强截裸 socket 与 DNS。开启但链路未就绪时
+	// fail-closed：返回哨兵让请求失败，绝不回退直连（身份隐藏优先）。
+	if t := m.transparent; t != nil {
+		if t.Running() {
+			return t.Socks5URL()
+		}
+		return strictEgressBlockProxy
+	}
 	// 捕获关闭时池仍然生效：直接从池里挑一个出口注入 Agent 的 HTTP_PROXY。
 	// 池空/全部熔断返回空串，回退全局代理或直连。
 	if m.traffic != nil {
@@ -1518,6 +1563,9 @@ func (m *Manager) Close() error {
 	}
 	if m.mihomo != nil {
 		_ = m.mihomo.Stop()
+	}
+	if m.transparent != nil {
+		_ = m.transparent.Close()
 	}
 	if m.traffic != nil {
 		m.traffic.Close()

@@ -4,14 +4,14 @@ package config
 
 import (
 	"encoding/json"
-	"log"
-	"sync"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Database is the PostgreSQL connection config. Either set DSN directly, or set
@@ -46,6 +46,41 @@ type Config struct {
 	Database Database   `json:"database"`
 	SkillDir string     `json:"skill_dir"`
 	OAST     OASTConfig `json:"oast"`
+	Egress   Egress     `json:"egress"`
+}
+
+// Egress 是出口相关的文件级配置。LLM 等其余出口策略仍走应用内设置，
+// 这里只放必须在进程启动前生效的透明代理转发（出站身份隐藏）配置。
+type Egress struct {
+	Transparent Transparent `json:"transparent"`
+}
+
+// Transparent 是透明代理转发的配置（对应 egress.transparent 段）。
+// 字段语义与 server 侧 egress.TransparentConfig 一一对应；本包只做 JSON
+// 形状，不做校验（校验在 egress 包 Open 时完成，fail-closed）。
+type Transparent struct {
+	// Enabled 开启透明代理转发（默认 false）。开启后 Linux 上裸 socket 与 DNS
+	// 也被强截进代理链；Windows/macOS 退化为 SOCKS5 模式。
+	Enabled bool `json:"enabled"`
+	// ListenSocks5 本地 SOCKS5 监听地址（默认 127.0.0.1:1080）。
+	ListenSocks5 string `json:"listen_socks5"`
+	// ListenTCP 透明 TCP REDIRECT 监听地址（默认 127.0.0.1:1081，仅 Linux）。
+	ListenTCP string `json:"listen_tcp"`
+	// ListenDNS DNS 转发 UDP 监听地址（默认 127.0.0.1:1053）。
+	ListenDNS string `json:"listen_dns"`
+	// Upstream 上游代理链入口 socks5://[user:pass@]host:port。mihomo 本机
+	// mixed-port 可填 "mihomo"（server 启动时解析为当前端口）或直接写
+	// socks5://127.0.0.1:<port>；也可指向外部 socks5 服务器。
+	Upstream string `json:"upstream"`
+	// RemoteDNS 远端 DNS 服务器 host:port（默认 1.1.1.1:53，可填域名）。
+	RemoteDNS string `json:"remote_dns"`
+	// NetNS 可选：iptables 规则应用到的网络命名空间（Linux，空=本机）。
+	NetNS string `json:"netns"`
+	// ApplyIPTables 是否由平台自动挂载/清理 REDIRECT 规则（默认 false；关闭时
+	// 启动日志打印等效规则供手工执行）。仅 Linux 生效。
+	ApplyIPTables bool `json:"apply_iptables"`
+	// ExcludeCIDRs REDIRECT 豁免网段（默认回环 + RFC1918 私网；全量强截时显式配 []）。
+	ExcludeCIDRs []string `json:"exclude_cidrs"`
 }
 
 // BaseDir is the directory that anchors all runtime artifacts (config.json and

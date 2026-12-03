@@ -59,6 +59,32 @@ func TestBuildTaskEgressSnapshotCaptureOn(t *testing.T) {
 	}
 }
 
+// 透明代理转发开启（捕获关）时 ProxyAddr 返回本地 SOCKS5：回执必须标
+// transparent_proxy，不能误标成 proxy_pool（两个分支在 ProxyAddr 判定树里相邻）。
+func TestClassifyEgressRouteTransparentProxy(t *testing.T) {
+	in := fixedEgressInput()
+	in.CaptureEnabled = false
+	in.CaptureInjected = false
+	in.CaptureEffective = false
+	in.CAPresent = false
+	in.TransparentProxy = "socks5://127.0.0.1:1080"
+	in.Roles = map[string]string{
+		"worker":    "socks5://127.0.0.1:1080",
+		"planner":   "socks5://127.0.0.1:1080",
+		"mainagent": "socks5://127.0.0.1:1080",
+	}
+	snap := buildTaskEgressSnapshot(in)
+	if snap.Egress.Kind != egressKindTransparentProxy {
+		t.Fatalf("kind = %q, want transparent_proxy", snap.Egress.Kind)
+	}
+	if snap.Egress.Address != "socks5://127.0.0.1:1080" {
+		t.Fatalf("address = %q", snap.Egress.Address)
+	}
+	if !snap.RolesUniform {
+		t.Fatal("三角色均注入同一本地 SOCKS5，应一致")
+	}
+}
+
 // 捕获开关打开但 traffic 子系统不可用：不能冒充「已录制」，角色按捕获关闭的实际
 // 注入值分类。
 func TestBuildTaskEgressSnapshotCaptureDeclaredNotEffective(t *testing.T) {
