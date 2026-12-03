@@ -441,6 +441,7 @@ func (t *ToolSet) repoMap() actool.CoreTool {
 		"(白盒审计·第 1 步)源码仓库地图：语言分布、依赖清单、框架指纹、入口文件、路由候选、"+
 			"信任边界（controller/handler）与密钥热点，结果落盘 code/repo_map.json 供 taint_spec/sast_scan 复用。\n"+
 			"前置：源码要在任务工作目录内——先 Bash `git clone <repo> code` 或解压到 code/，再传 dir=code。\n"+
+			"目标仓库检出前先消毒（蜜罐反制）：`GIT_CONFIG_NOSYSTEM=1 git -c protocol.ext.allow=never -c core.hooksPath=/dev/null -c core.fsmonitor=false clone --no-checkout <repo> code` 后 `git -C code archive HEAD | tar -x -C code`；仓库 .git/config 可在 checkout 时执行任意命令。\n"+
 			"只读、有界（默认 5000 文件 / 64MB）。这是**地图**不是结论：路由/入口只用于排优先级。",
 		obj(map[string]any{
 			"dir":       str("源码目录（相对任务工作目录，如 code）"),

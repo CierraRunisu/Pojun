@@ -62,3 +62,4 @@ peers/
 # 工具运行时文件
 .v2c/
 .video_agent/
+agent/http/untrusted/

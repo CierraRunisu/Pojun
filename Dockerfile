@@ -122,6 +122,18 @@ COPY docker/docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh
 # data/（SQLite + jwt.key）持久化点
 VOLUME ["/app/data"]
+# ── 非 root 运行支持（issue #118 蜜罐反制加固）────────────────────────────
+# 默认镜像仍以 root 运行（渗透工具需要 RAW socket / 低端口绑定等能力），
+# 加固部署用 docker-compose.hardened.yml 的 `user: "10001:10001"` 切到本用户
+# 运行——蜜罐反制的核心：目标拿到 agent 容器代码执行 ≠ 拿到 root，提权/装
+# 驱动/改系统文件全部失效。预建用户并授权数据目录，非 root 下主程序可读写
+# /app/data（宿主侧 bind mount 的 data/ 目录需自行 chown 10001:10001，
+# 见 docs/蜜罐反制防护.md）。
+RUN groupadd -g 10001 pojun \
+    && useradd -u 10001 -g pojun -d /app -s /bin/bash pojun \
+    && mkdir -p /app/data \
+    && chown -R pojun:pojun /app/data /app/skills \
+    && chmod 0755 /app
 # EXPOSE 只是镜像元数据，不控制绑定：真正的可达性由 compose 的宿主侧发布决定。
 # CMD 必须保持容器内 0.0.0.0（:8787）——改成 127.0.0.1 会让 published port
 # 不可达；宿主上的「仅本机」由 docker-compose.yml 的宿主绑定地址负责。

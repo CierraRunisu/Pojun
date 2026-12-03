@@ -21,6 +21,15 @@ PREINSTALL_MARK="/app/.tools-preinstall-done"
 PREINSTALL_LOG="/app/data/tools-preinstall.log"
 mkdir -p "$(dirname "$HOSTD_SOCK")" /app/data
 
+# ── 非 root 运行（蜜罐反制加固档 docker-compose.hardened.yml）──────────────
+# hostd（运行期一键装工具）与首次预装都需要 root（写 /usr/local/bin 等）。
+# 非 root 时跳过并提示——加固档已用 POJUN_PREINSTALL_TOOLS=0 关掉预装，
+# 工具以镜像内置为准。
+if [ "$(id -u)" != "0" ]; then
+  echo "[entrypoint] 非 root 运行（蜜罐反制加固档）：hostd/运行期装工具不可用，使用镜像内置工具。"
+  exec /app/start.sh "$@"
+fi
+
 # ── hostd：常驻 unix socket，供「宿主环境」页一键装/重装 ──
 if [ -x /app/pojun-hostd ]; then
   if [ ! -S "$HOSTD_SOCK" ]; then

@@ -11,6 +11,10 @@
 #   - 公文字体由 Dockerfile 直接 COPY 仓库内 report/fonts（构建期不下载）
 set -euo pipefail
 
+# git 消毒（蜜罐反制，issue #118）：构建期 clone 的都是固定官方源，关掉仓库
+# config 的外部程序执行面（filter/ext/fsmonitor/hooks）防供应链投毒。
+export GIT_CONFIG_NOSYSTEM=1 GIT_PROTOCOL_FROM_USER=0 GIT_TERMINAL_PROMPT=0
+
 info(){ printf '\033[36m[*]\033[0m %s\n' "$*"; }
 ok(){   printf '\033[32m[+]\033[0m %s\n' "$*"; }
 warn(){ printf '\033[33m[!]\033[0m %s\n' "$*"; }

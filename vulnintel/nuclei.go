@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chu0119/pojun/honeyguard"
 )
 
 // TemplatesDir 是模板树位置(默认可执行文件旁 nuclei-templates/)。
@@ -37,7 +39,12 @@ func TemplatesDir(dataDir string) string {
 // 空壳会让目录「存在但没有模板」，状态页永远显示 0 个模板且无法自愈（Kali 实测）。
 // 成功后校验 yaml 模板数 >0，空树同样按失败清理，下一轮重clone。
 func EnsureTemplates(ctx context.Context, dir, proxy string) error {
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME=30")
+	// git 消毒（issue #118，ArtexPot Class 1）：仓库 config 可声明 filter/ext/
+	// fsmonitor/hooks 等外部程序在 checkout 时执行。模板树是固定官方源，但仍
+	// 做全套消毒——关掉 repo config 执行面，防御供应链投毒与配置注入。
+	env := append(os.Environ(), honeyguard.GitSafeEnv(false)...)
+	env = append(env, "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME=30")
+	cfg := honeyguard.GitSafeConfigFlags()
 	if proxy != "" {
 		// git 认的是 http_proxy/https_proxy（大小写都设一份，不同版本读的不一样），
 		// socks5 代理只有 ALL_PROXY 走得通。
@@ -47,7 +54,9 @@ func EnsureTemplates(ctx context.Context, dir, proxy string) error {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 		// update: fetch + fast-forward only, ignore local drift
-		cmd := exec.CommandContext(ctx, "git", "-C", dir, "pull", "--ff-only", "--quiet")
+		args := append([]string{}, cfg...)
+		args = append(args, "-C", dir, "pull", "--ff-only", "--quiet")
+		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -66,8 +75,10 @@ func EnsureTemplates(ctx context.Context, dir, proxy string) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--single-branch", "--quiet",
+	args := append([]string{}, cfg...)
+	args = append(args, "clone", "--depth", "1", "--single-branch", "--quiet",
 		"https://github.com/projectdiscovery/nuclei-templates.git", dir)
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {

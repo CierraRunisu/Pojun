@@ -333,6 +333,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV6(); err != nil {
 		return fmt.Errorf("seed intercept rules v6: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV7(); err != nil {
+		return fmt.Errorf("seed intercept rules v7: %w", err)
+	}
 	if err := d.migrateListenerRuleTimeout(); err != nil {
 		return fmt.Errorf("migrate listener rule timeout: %w", err)
 	}
@@ -827,6 +830,40 @@ ON CONFLICT DO NOTHING`,
 			}
 		}
 	}
+	return nil
+}
+
+// seedDefaultInterceptRulesV7 brings the honeypot countermeasure rules (issue
+// #118) into the intercept system：针对 ArtexPot 三类攻击形态（git config 执行
+// 面、pickle 反序列化、curl|bash/pip install 目标来源包等）新增 judge 规则。
+// 与 V4/V5/V6 同款「按名补种」：flag 早退也可能吞掉新规则。
+func (d *DB) seedDefaultInterceptRulesV7() error {
+	if err := d.seedBuiltinInterceptRulesBatch("v7", "intercept_default_rules_v7_honeypot"); err != nil {
+		return err
+	}
+	for _, r := range builtinInterceptRules {
+		if r.seedBatch != "v7" {
+			continue
+		}
+		var exists bool
+		if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM intercept_rules WHERE name=$1)`, r.name).Scan(&exists); err != nil {
+			return fmt.Errorf("probe v7 rule %q: %w", r.name, err)
+		}
+		if exists {
+			continue // 用户编辑过或已插入——不动
+		}
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+VALUES ($1, true, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT DO NOTHING`,
+			r.name, r.priority, r.target, r.typ, r.pattern, r.action, r.message,
+			r.timeoutEnabled, r.timeoutSeconds, r.timeoutAction,
+		); err != nil {
+			return fmt.Errorf("reseed v7 rule %q: %w", r.name, err)
+		}
+	}
+	// v7 规则全部匹配 tool_input（Bash 等执行面工具），Bash 已在默认启用集内，
+	// 无需补 enabled 工具。
 	return nil
 }
 

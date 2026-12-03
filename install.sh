@@ -18,6 +18,11 @@
 #       Docker   cd /opt/pojun && docker compose down -v && rm -rf /opt/pojun
 set -euo pipefail
 
+# git 消毒（蜜罐反制，issue #118）：本脚本 clone 的都是固定官方源（SecLists 等），
+# 关掉仓库 config 的外部程序执行面（filter/ext/fsmonitor/hooks）防供应链投毒。
+# 保留用户全局 config（代理等可能写在那里），不设 GIT_CONFIG_GLOBAL。
+export GIT_CONFIG_NOSYSTEM=1 GIT_PROTOCOL_FROM_USER=0 GIT_TERMINAL_PROMPT=0
+
 REPO="chu0119/Pojun"
 INSTALL_DIR="/opt/pojun"
 SERVICE="pojun"

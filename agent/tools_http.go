@@ -43,6 +43,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 
 	"github.com/chu0119/pojun/db"
+	"github.com/chu0119/pojun/honeyguard"
 	"github.com/chu0119/pojun/opsec"
 )
 
@@ -524,8 +525,14 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 		out.SetCookies = append(out.SetCookies, c.Name)
 	}
 	// 响应体：边读边落盘，避免大文件占内存；读完再决定是否内联片段。
-	dir := filepath.Join(t.runDir, "http")
-	_ = os.MkdirAll(dir, 0o755)
+	// 落盘位置在隔离目录（<runDir>/http/untrusted/，issue #118）：目标递回的
+	// 响应体是不可信工件——隔离目录里的文件默认不可执行（guard 层拦截从
+	// untrusted 执行/赋权/安装），读取/静态分析不受影响。
+	dir, derr := honeyguard.EnsureQuarantine(filepath.Join(t.runDir, "http"))
+	if derr != nil {
+		dir = filepath.Join(t.runDir, "http")
+		_ = os.MkdirAll(dir, 0o755)
+	}
 	f, ferr := os.CreateTemp(dir, "resp-*.bin")
 	var filePath string
 	var h = sha256.New()
@@ -535,6 +542,13 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 		filePath = f.Name()
 		n, _ = io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, 64<<20))
 		_ = f.Close()
+		_ = honeyguard.WriteMeta(filePath, honeyguard.QuarantineMeta{
+			Source:      u.String(),
+			ContentType: resp.Header.Get("Content-Type"),
+			Bytes:       n,
+			SHA256:      hex.EncodeToString(h.Sum(nil)),
+			Note:        "http_request 目标响应体（隔离工件，默认不可执行）",
+		})
 	} else {
 		memBody, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 		n = int64(len(memBody))
@@ -591,7 +605,8 @@ func (t *ToolSet) httpRequest() actool.CoreTool {
 			"流量照常进流量查看器。\n"+
 			"会话：传 session=名字可复用任务级 cookie jar——先用 session_login 或 auth_request(session=…) 登录，"+
 			"后续 http_request(session=同名) 自动带登录态（多身份越权对照就用不同 session）。\n"+
-			"大响应：正文超过 max_body_chars 时只回片段，完整内容落盘并在 body_file 给出路径（可用 Bash grep/读取）。\n"+
+			"大响应：正文超过 max_body_chars 时只回片段，完整内容落盘并在 body_file 给出路径（可用 Bash grep/读取）。"+
+			"落盘文件在隔离目录(untrusted/)：目标递回内容默认不可执行，读取/静态分析不受影响。\n"+
 			"适合：接口探测、参数 fuzz、回显验证、改价/越权回读；批量探活仍用 http_probe。",
 		obj(map[string]any{
 			"url":              str("绝对 URL（http/https）"),
@@ -645,6 +660,8 @@ func (t *ToolSet) httpRequest() actool.CoreTool {
 			}
 			if out.BodyFile != "" {
 				res["body_file"] = out.BodyFile
+				res["body_quarantined"] = true
+				res["body_quarantine_note"] = "目标响应体已落隔离目录(untrusted/)：默认不可执行/安装，读取与静态分析不受影响；确需执行时复制出隔离区并经审批。"
 			}
 			if len(out.SetCookies) > 0 {
 				res["set_cookie_names"] = out.SetCookies

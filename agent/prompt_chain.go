@@ -175,6 +175,7 @@ func StaticTailSegments(agentKey string, o TailOptions) []PromptSegment {
 			code("engagement_framing", "交战框定", engagementFraming),
 			code("impact_verification", "影响验证", impactVerificationGuidance),
 			code("untrusted_output", "不可信工具输出边界", untrustedOutputGuidance),
+			code("honeypot_guard", "蜜罐反制防护", honeypotCountermeasureGuidance),
 		}
 		out = append(out, hostToolsSegment(o))
 		return out
@@ -186,6 +187,7 @@ func StaticTailSegments(agentKey string, o TailOptions) []PromptSegment {
 			code("impact_orchestration", "影响编排", impactOrchestrationGuidance),
 			code("src_task_book", "SRC 任务书", srcTaskBookGuidance),
 			code("untrusted_output", "不可信工具输出边界", untrustedOutputGuidance),
+			code("honeypot_guard", "蜜罐反制防护", honeypotCountermeasureGuidance),
 		}
 		out = append(out, hostToolsSegment(o))
 		return out
@@ -211,6 +213,7 @@ func StaticTailSegments(agentKey string, o TailOptions) []PromptSegment {
 				code("impact_verification", "影响验证", impactVerificationGuidance),
 				code("impact_orchestration", "影响编排", impactOrchestrationGuidance),
 				code("src_report_annex", "SRC 报告附录", srcReportAnnex),
+				code("honeypot_guard", "蜜罐反制防护", honeypotCountermeasureGuidance),
 			)
 		case "reporter":
 			out = append(out,

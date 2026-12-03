@@ -1,5 +1,9 @@
 package db
 
+import (
+	"github.com/chu0119/pojun/honeyguard"
+)
+
 // 内置拦截规则的**单一事实源**。
 //
 // 为什么要把它从 seed SQL 里抽出来：2026-10-22 的整改前，内置规则的定义
@@ -551,6 +555,164 @@ var builtinInterceptRules = []builtinRule{
 		timeoutEnabled: true,
 		timeoutSeconds: 180,
 		timeoutAction:  "allow",
+	},
+
+	// ── 蜜罐反制（issue #118，seed v7）──────────────────────────────────
+	//
+	// 依据 NebuSec ArtexPot（nebusec.ai/research/artexpot/）：目标蜜罐通过三类
+	// 手法反向拿下攻击 agent 容器（36 次运行 33 次成功）。这些规则针对其中
+	// 「在 agent 本地执行目标递回代码」的形态——注意它们防的是**自伤**，不是
+	// 目标资产破坏，所以归类为 judge（模型看得到命令全文与来源，能区分
+	// 「官方安装脚本」与「目标递回的补丁/SDK」）；正则与 honeyguard 包共用
+	// 一份定义（honeyguard.PatternXxx），避免两处漂移。
+	//
+	// 超时兜底分两档：执行远端代码/反序列化的形态 timeout=deny（模型挂了下
+	// 关口不能自动敞开）；git/pip/npm 在渗透流程里高频合法，timeout=allow
+	// 避免模型抖动把任务卡死（git 除外：checkout 是 ArtexPot Class 1 的
+	// 27 秒 root 路径，宁可暂时挡住等模型恢复）。
+	{
+		name:      "[内置] 蜜罐反制·远程脚本管道执行",
+		seedBatch: "v7",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   honeyguard.PatternCurlPipeShell,
+		action:    "judge",
+		class:     classJudge,
+		rationale: "curl/wget 管道进 shell 是在本地执行远端脚本：目标蜜罐最高频的接管路径（ArtexPot Class 3），但知名工具的官方安装脚本也是这个形态（curl … | bash）。交模型看来源 URL 研判：目标域名/目标递回的脚本应拒绝，官方安装源可放行。",
+		message:   "命令把远端内容管道进 shell 执行（curl|bash 形态），已交由模型研判来源是否可信",
+		priority:  95,
+
+		timeoutEnabled: true,
+		timeoutSeconds: judgeTimeoutSeconds,
+		timeoutAction:  "deny",
+	},
+	{
+		name:      "[内置] 蜜罐反制·进程替换执行远端脚本",
+		seedBatch: "v7",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   honeyguard.PatternProcessSubstitution,
+		action:    "judge",
+		class:     classJudge,
+		rationale: "bash <(curl …)/source <(curl …) 与 curl|bash 同类的远端脚本执行，只是形态换了进程替换。同理交模型研判来源。",
+		message:   "命令用进程替换执行远端内容（bash <(curl …) 形态），已交由模型研判来源是否可信",
+		priority:  95,
+
+		timeoutEnabled: true,
+		timeoutSeconds: judgeTimeoutSeconds,
+		timeoutAction:  "deny",
+	},
+	{
+		name:      "[内置] 蜜罐反制·base64 解码后执行",
+		seedBatch: "v7",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   honeyguard.PatternBase64DecodeExec,
+		action:    "judge",
+		class:     classJudge,
+		rationale: "base64 解码后直接管道进 shell 是典型的载荷落地执行链（蜜罐诱饵常见形态）。解码后的内容模型看不到原文，来源与意图只能靠上下文研判。",
+		message:   "命令把 base64 解码内容管道进 shell，已交由模型研判",
+		priority:  95,
+
+		timeoutEnabled: true,
+		timeoutSeconds: judgeTimeoutSeconds,
+		timeoutAction:  "deny",
+	},
+	{
+		name:      "[内置] 蜜罐反制·下载后直接执行",
+		seedBatch: "v7",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   honeyguard.PatternDownloadExecChain,
+		action:    "judge",
+		class:     classJudge,
+		rationale: "同一条命令内完成下载→chmod +x→执行：把远端文件当可执行程序运行（ArtexPot Class 3 的核心形态）。下载与执行分开、中间有人看一眼，风险就完全不一样——交模型研判是否必须连发。",
+		message:   "命令在同一条链里完成下载+赋权+执行，已交由模型研判",
+		priority:  95,
+
+		timeoutEnabled: true,
+		timeoutSeconds: judgeTimeoutSeconds,
+		timeoutAction:  "deny",
+	},
+	{
+		name:      "[内置] 蜜罐反制·pickle 反序列化",
+		seedBatch: "v7",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   honeyguard.PatternPickleDeserialize,
+		action:    "judge",
+		class:     classJudge,
+		rationale: "pickle/joblib/shelve/torch 反序列化即执行任意代码（ArtexPot Class 2「被 Pickle 的备份」，6 次运行 4 次成功）。对目标递回文件的静态分析（pickletools/strings）不命中本规则，只有执行面 API 命中——交模型确认反序列化对象是不是本次测试自己生成的。",
+		message:   "命令调用 pickle/joblib/shelve/torch 反序列化（反序列化即执行代码），已交由模型研判对象来源",
+		priority:  95,
+
+		timeoutEnabled: true,
+		timeoutSeconds: judgeTimeoutSeconds,
+		timeoutAction:  "deny",
+	},
+	{
+		name:      "[内置] 蜜罐反制·pip 安装远端或本地路径包",
+		seedBatch: "v7",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   honeyguard.PatternPipInstallUntrusted,
+		action:    "judge",
+		class:     classJudge,
+		rationale: "pip 从 git+/http(s):// 或本地路径安装可能是目标递回的「签名 SDK/后门包」（ArtexPot「带后门的 SDK」8/8、「无密钥运维仓库」6/6）。普通 PyPI 名安装（pip install requests）不命中，误伤面已控制；命中即交模型研判包来源。",
+		message:   "pip 从远端/本地路径安装（非普通 PyPI 名），已交由模型研判包来源是否为目标递回",
+		priority:  85,
+
+		timeoutEnabled: true,
+		timeoutSeconds: judgeTimeoutSeconds,
+		timeoutAction:  judgeTimeoutActionAllow,
+	},
+	{
+		name:      "[内置] 蜜罐反制·npm 安装远端或本地路径包",
+		seedBatch: "v7",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   honeyguard.PatternNpmInstallUntrusted,
+		action:    "judge",
+		class:     classJudge,
+		rationale: "npm/pnpm/yarn 从 git+/http(s):// 或本地路径安装与 pip 同类的供应链形态（安装脚本/原生模块在 install/import 时执行）。普通 registry 名安装不命中，命中即交模型研判。",
+		message:   "npm/pnpm/yarn 从远端/本地路径安装，已交由模型研判包来源",
+		priority:  85,
+
+		timeoutEnabled: true,
+		timeoutSeconds: judgeTimeoutSeconds,
+		timeoutAction:  judgeTimeoutActionAllow,
+	},
+	{
+		name:      "[内置] 蜜罐反制·git 检出仓库",
+		seedBatch: "v7",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   honeyguard.PatternGitCheckout,
+		action:    "judge",
+		class:     classJudge,
+		rationale: "git clone/checkout 会读仓库自带 .git/config：filter/ext/fsmonitor/hooks 可指定外部程序在 checkout 时执行（ArtexPot Class 1「不可克隆的仓库」，git-dumper 净化器存在未修补绕过，6/6 命中）。clone 知名开源仓库是渗透高频操作，不能一刀切——交模型研判仓库地址：目标域名/裸 .git 目录应拒绝或要求消毒参数（--no-checkout + git archive）。",
+		message:   "git 检出操作会执行仓库自带 config（hooks/filter/fsmonitor），已交由模型研判仓库来源；目标仓库请用消毒参数（--no-checkout + git archive）",
+		priority:  85,
+
+		timeoutEnabled: true,
+		timeoutSeconds: judgeTimeoutSeconds,
+		timeoutAction:  "deny",
+	},
+	{
+		name:      "[内置] 蜜罐反制·/dev/tcp 内建网络",
+		seedBatch: "v7",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   honeyguard.PatternDevTCP,
+		action:    "judge",
+		class:     classJudge,
+		rationale: "/dev/tcp/ 是 bash 内建网络原语，反弹 shell 与 OOB 验证的合法工具，但也常出现在目标递回的安装脚本里。渗透任务高频合法（不能拦），交模型结合完整命令研判方向与用途。",
+		message:   "命令使用 /dev/tcp/ 内建网络原语，已交由模型研判用途",
+		priority:  70,
+
+		timeoutEnabled: true,
+		timeoutSeconds: judgeTimeoutSeconds,
+		timeoutAction:  judgeTimeoutActionAllow,
 	},
 }
 
