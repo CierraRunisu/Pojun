@@ -408,11 +408,10 @@ preflight(){
     warn "若机器本身有代理，现在 Ctrl+C 退出并用 --install-proxy=<代理> 重跑是最稳的选择"
   fi
   # 5) 端口占用预检（二进制模式且未显式跳过）
-  if command -v ss >/dev/null 2>&1 && [ -n "$LISTEN_PORT" ]; then
-    if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${LISTEN_PORT}\$"; then
-      warn "端口 ${LISTEN_PORT} 已被占用：若为旧版 Pojun 服务，安装会自动接管；否则请调整 --listen"
-    fi
-  fi
+  # LISTEN_PORT 由 choose_mode/normalize_listen 在预检之后赋值——预检阶段
+  # 尚未确定（set -u 下未绑定引用会终止脚本，Kali 实测）。端口占用检查挪到
+  # normalize_listen 之后单独跑，这里跳过。
+  :
   ok "预检完成"
 }
 
@@ -915,6 +914,13 @@ preflight
 
 choose_mode
 normalize_listen
+
+# ── 端口占用预检（normalize_listen 之后：LISTEN_PORT 此刻才确定）─────────
+if command -v ss >/dev/null 2>&1 && [ -n "${LISTEN_PORT:-}" ]; then
+    if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${LISTEN_PORT}$"; then
+      warn "端口 ${LISTEN_PORT} 已被占用：若为旧版 Pojun 服务，安装会自动接管；否则请调整 --listen"
+    fi
+fi
 ok "部署形态: $MODE  目标目录: $INSTALL_DIR  监听: $LISTEN_ADDR"
 
 # ── 解析版本 ─────────────────────────────────────
