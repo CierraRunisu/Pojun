@@ -143,10 +143,13 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	counts := map[string]int{}
 	appendix := map[string][]string{}
 	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
-		ns, _ := s.m.Assets().QueryByType(ty, 100000, 0)
+		// 报告资产必须按任务取：全局 QueryByType 会把其它任务的资产混进
+		// 附录和计数（多任务部署下报告数字串味，内部版 v0.10.25 同款修复）。
+		ns, _ := s.m.Assets().QueryByTask(taskID, ty, 100000, 0)
 		if len(ns) == 0 {
 			continue
 		}
@@ -230,6 +233,35 @@ func (s *Server) artifactImageResolver(taskID string, onlyFindingID int64) func(
 }
 
 // shrinkDocxImage 把大图缩到长边 1600 的 JPEG；失败返回 false 由调用方用原图。
+// findingDocName 构造单漏洞报告的下载名（#140）：带编号与漏洞名
+// （pojun-finding-122-sql注入.docx），替代只有编号+日期的难分辨格式。
+// 名称做文件系统安全化：路径分隔符/控制字符/保留符替换为空格、压缩空白、
+// 总长夹紧（保留编号段）；名称为空时回退旧的日期格式。
+func findingDocName(id int64, title string) string {
+	const maxNameRunes = 60
+	var b strings.Builder
+	for _, r := range strings.Map(func(r rune) rune {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\t', '\n', '\r':
+			return ' '
+		}
+		if r < 0x20 {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(title)) {
+		b.WriteRune(r)
+		if b.Len() >= maxNameRunes {
+			break
+		}
+	}
+	name := strings.TrimSpace(b.String())
+	if name == "" {
+		return fmt.Sprintf("pojun-finding-%d-%s.docx", id, time.Now().Format("20060102"))
+	}
+	return fmt.Sprintf("pojun-finding-%d-%s.docx", id, name)
+}
+
 func (s *Server) shrinkDocxImage(data []byte) ([]byte, bool) {
 	f, err := os.CreateTemp("", "pojun-embed-*.img")
 	if err != nil {
@@ -326,7 +358,7 @@ func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
 			return s.artifactImageResolver(strconv.FormatInt(*f.TaskID, 10), f.ID)
 		}(),
 	})
-	name := fmt.Sprintf("pojun-finding-%d-%s.docx", f.ID, time.Now().Format("20060102"))
+	name := findingDocName(f.ID, f.Name)
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 	w.Header().Set("Content-Disposition", attachmentDisposition(name))
 	w.WriteHeader(200)

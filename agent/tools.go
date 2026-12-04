@@ -1654,11 +1654,14 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			capN, active, threshold := t.intentRoundAddCap()
 			for i, it := range items {
 				if capN >= 0 && t.intentAdded >= capN {
+					// 文案口径（内部版 v0.10.25）：「本轮上限」是本轮新建配额，
+					// 「阈值」是任务未完成意图总数——此前两个数字互相矛盾让模型困惑。
+					limit, workers := t.queueBudget()
 					errs[strconv.Itoa(i)] = fmt.Sprintf(
-						"派发节流：本任务未完成意图 %d 条（阈值 %d），本轮不再新增（已新建 %d 条）。"+
+						"派发节流：本轮已新建 %d 条（本轮上限 %d 条）；任务未完成意图 %d 条，阈值 %d（= max(队列上限 %d, 2×worker %d)），本轮不再新增。"+
 							"先等 worker 产出再派，或把多个方向合并成一条；规划轮本身不受影响，"+
 							"仍可读结果、prove_goal、写 fact。设置 intent_queue_limit=0 可关闭节流。",
-						active, threshold, t.intentAdded)
+						t.intentAdded, capN, active, threshold, limit, workers)
 					continue
 				}
 				id, err := t.addOneIntent(it)

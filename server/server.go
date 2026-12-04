@@ -2167,9 +2167,27 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 
 var (
 	reURL    = regexp.MustCompile(`https?://[^\s'"]+`)
+	reCIDR   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}\b`)
 	reIPPort = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
 	reDomain = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
 )
+
+// hostToken 把 URL 里取出的 host 截到第一个不属于主机名的字符。中文任务描述里常见
+// 「https://host（说明）」这种全角括号紧贴域名、且括号内还有字母的写法；url.Parse
+// 会把它整体当成 host，后续按该 host 建站点资产（内部版 v0.10.25 实测）。
+func hostToken(h string) string {
+	h = strings.ToLower(strings.TrimSpace(h))
+	cut := len(h)
+	for i, r := range h {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == ':' {
+			continue
+		}
+		cut = i
+		break
+	}
+	// 只裁掉首尾的 "." / "-"；":" 属于 IPv6，不能在两端裁（否则 "::1" 会被削成 "1"）。
+	return strings.Trim(h[:cut], ".-")
+}
 
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
@@ -2178,7 +2196,12 @@ func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	if m := reURL.FindString(text); m != "" {
 		if u, err := url.Parse(m); err == nil && u.Hostname() != "" {
 			scheme = strings.ToLower(u.Scheme)
-			host = strings.ToLower(u.Hostname())
+			// 与内部版同口径：中文说明里的全角括号会黏在域名后面，不截断会拿
+			// "host（说明" 去建站点资产（内部版 v0.10.25 实测）。
+			host = hostToken(u.Hostname())
+			if host == "" {
+				return "", "", 0, false
+			}
 			port = portOr(u.Port(), defaultPort(scheme))
 			return scheme, host, port, true
 		}
@@ -2839,7 +2862,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 					return s.artifactImageResolver(strconv.FormatInt(*fCopy.TaskID, 10), fCopy.ID)
 				}(),
 			})
-			fname := fmt.Sprintf("pojun-finding-%d-%s.docx", fCopy.ID, now.Format("20060102"))
+			fname := findingDocName(fCopy.ID, fCopy.Name)
 			docFile := filepath.Join(stage, fname)
 			file, err := os.Create(docFile)
 			if err != nil {
@@ -5080,8 +5103,11 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	}
 	findings, _ := t.Store.ListByKind(db.KindFinding, 1000) // 纯漏洞（事实是独立的 KindFact，不进报告）
 	counts := map[string]int{}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
-		ns, _ := s.m.Assets().QueryByType(ty, 100000, 0)
+		// 只统计本任务资产；全局计数会让多任务部署的报告数字串味
+		// （内部版 v0.10.25 同款修复）。
+		ns, _ := s.m.Assets().QueryByTask(taskID, ty, 100000, 0)
 		if len(ns) > 0 {
 			counts[ty] = len(ns)
 		}
